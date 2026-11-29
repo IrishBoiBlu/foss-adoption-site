@@ -25,9 +25,12 @@ OUT = os.environ.get("OUT_DIR", "").strip() or ".deploy"
 # at publish time keeps the pages light without touching the saved copy, which
 # the sync rewrites.
 IMG_DIR = os.path.join(OUT, "assets", "img")
-IMG_MIN_BYTES = 120_000
-IMG_MAX_EDGE = 1400
-IMG_QUALITY = 80
+IMG_MIN_BYTES = 60_000
+IMG_MAX_EDGE = 1000
+IMG_QUALITY = 74
+# The wordmark is displayed at 44px tall on a 144px-wide allowance, so a small
+# copy looks identical and saves a couple of hundred kilobytes.
+LOGO_MAX_WIDTH = 288
 
 # The site is served from its own domain once that domain points here, and then
 # pages must stay at the root with a CNAME file naming the domain. Left empty it
@@ -85,7 +88,10 @@ def optimise_images():
                 continue
             try:
                 with Image.open(path) as im:
-                    im.thumbnail((IMG_MAX_EDGE, IMG_MAX_EDGE), Image.LANCZOS)
+                    if stem.lower().startswith("header-logo"):
+                        im.thumbnail((LOGO_MAX_WIDTH, LOGO_MAX_WIDTH * 3), Image.LANCZOS)
+                    else:
+                        im.thumbnail((IMG_MAX_EDGE, IMG_MAX_EDGE), Image.LANCZOS)
                     keep_alpha = False
                     if im.mode in ("RGBA", "LA", "P") or "transparency" in im.info:
                         # Shelter photos often carry an alpha channel that is
@@ -120,75 +126,127 @@ def rewrite_refs(text, mapping):
 
 
 # The pet lists show one photo per card in a 4:5 frame about 330px wide, so the
-# full photo is several times more pixels than the card can use. A card-sized
-# copy keeps a page of 25 pets from downloading megabytes of photo.
+# full photo is several times more pixels than the card can use. Detail pages do
+# the same thing twice over: a wide hero and a strip of small square tiles, all
+# fed 1028px originals. Each photo therefore gets three small copies.
 PET_DIR = os.path.join(OUT, "assets", "img", "pets")
 CARD_WIDTH = 640
 CARD_HEIGHT = CARD_WIDTH * 5 // 4
 CARD_QUALITY = 76
-CARD_IMG = re.compile(r"<img\b[^>]*>")
+SQUARE_EDGE = 480
+HERO_WIDTH = 820
+HERO_HEIGHT = HERO_WIDTH * 5 // 4
+IMG_TAG = re.compile(r"<img\b[^>]*>")
 
 
-def make_card_images():
-    """Write card-sized copies of each pet's cover photo; return cover -> (webp, jpg)."""
-    mapping = {}
+def make_pet_images():
+    """Small copies of every pet photo: card crop, square tile and detail hero."""
+    images = {"cards": {}, "squares": {}, "heroes": {}}
     if Image is None or not os.path.isdir(PET_DIR):
-        return mapping
+        return images
     for name in sorted(os.listdir(PET_DIR)):
         stem, ext = os.path.splitext(name)
-        if not stem.endswith("-0") or ext.lower() not in (".jpg", ".jpeg", ".png"):
+        if ext.lower() not in (".jpg", ".jpeg", ".png") or stem.endswith(
+            ("-card", "-square", "-hero")
+        ):
             continue
         source = os.path.join(PET_DIR, name)
         try:
             with Image.open(source) as im:
-                card = ImageOps.fit(im.convert("RGB"), (CARD_WIDTH, CARD_HEIGHT), Image.LANCZOS)
-                card.save(
-                    os.path.join(PET_DIR, stem + "-card.webp"), "WEBP", quality=72, method=6
-                )
-                card.save(
-                    os.path.join(PET_DIR, stem + "-card.jpg"),
+                rgb = im.convert("RGB")
+                if stem.endswith("-0"):
+                    # Only a pet's cover photo is used as a card.
+                    card = ImageOps.fit(rgb, (CARD_WIDTH, CARD_HEIGHT), Image.LANCZOS)
+                    card.save(
+                        os.path.join(PET_DIR, stem + "-card.webp"), "WEBP", quality=72, method=6
+                    )
+                    card.save(
+                        os.path.join(PET_DIR, stem + "-card.jpg"),
+                        "JPEG",
+                        quality=CARD_QUALITY,
+                        optimize=True,
+                        progressive=True,
+                    )
+                square = ImageOps.fit(rgb, (SQUARE_EDGE, SQUARE_EDGE), Image.LANCZOS)
+                square.save(
+                    os.path.join(PET_DIR, stem + "-square.jpg"),
                     "JPEG",
-                    quality=CARD_QUALITY,
+                    quality=72,
                     optimize=True,
                     progressive=True,
                 )
+                if stem.endswith("-0"):
+                    hero = ImageOps.fit(rgb, (HERO_WIDTH, HERO_HEIGHT), Image.LANCZOS)
+                    hero.save(
+                        os.path.join(PET_DIR, stem + "-hero.jpg"),
+                        "JPEG",
+                        quality=78,
+                        optimize=True,
+                        progressive=True,
+                    )
         except Exception as exc:  # a broken photo must not stop the publish
-            print(f"Skipped card for {source}: {exc}")
+            print(f"Skipped copies of {source}: {exc}")
             continue
-        mapping["/assets/img/pets/" + name] = (
-            "/assets/img/pets/" + stem + "-card.webp",
-            "/assets/img/pets/" + stem + "-card.jpg",
-        )
-    return mapping
+        original = "/assets/img/pets/" + name
+        images["squares"][original] = "/assets/img/pets/" + stem + "-square.jpg"
+        if stem.endswith("-0"):
+            images["cards"][original] = (
+                "/assets/img/pets/" + stem + "-card.webp",
+                "/assets/img/pets/" + stem + "-card.jpg",
+            )
+            images["heroes"][original] = "/assets/img/pets/" + stem + "-hero.jpg"
+    return images
 
 
-def use_card_images(text, mapping):
-    """Send the card photos to their small copy and tell the browser the size."""
-    if not mapping:
+def use_pet_images(text, images):
+    """Point each card, gallery tile and hero photo at its small copy."""
+    if not any(images.values()):
         return text
 
     def swap(match):
         tag = match.group(0)
-        if "object-cover transition" not in tag:
+        classes = (re.search(r'class="([^"]*)"', tag) or [None, ""])[1]
+        if "object-cover transition" in classes:  # pet card on a listing page
+            for cover, (webp, jpg) in images["cards"].items():
+                if cover in tag:
+                    prefix = tag.split(cover)[0].rsplit('src="', 1)[-1]
+                    img = tag.replace(cover, jpg, 1).replace(
+                        "/>", f' width="{CARD_WIDTH}" height="{CARD_HEIGHT}" decoding="async"/>', 1
+                    )
+                    return (
+                        '<picture style="display:block;width:100%;height:100%">'
+                        f'<source type="image/webp" srcset="{prefix}{webp}"/>{img}</picture>'
+                    )
             return tag
-        for cover, (webp, jpg) in mapping.items():
-            if cover in tag:
-                # Whatever sits in front of the path (a prefix on GitHub Pages)
-                # applies to the small copy as well.
-                prefix = tag.split(cover)[0].rsplit('src="', 1)[-1]
-                img = tag.replace(cover, jpg, 1).replace(
-                    "/>", f' width="{CARD_WIDTH}" height="{CARD_HEIGHT}" decoding="async"/>', 1
-                )
-                # The wrapper takes the place of the image in the card's frame,
-                # so the image's h-full/w-full still resolves to the frame.
-                return (
-                    '<picture style="display:block;width:100%;height:100%">'
-                    f'<source type="image/webp" srcset="{prefix}{webp}"/>'
-                    f'{img}</picture>'
-                )
+        if "aspect-square" in classes:  # gallery tile on a detail page
+            for original, square in images["squares"].items():
+                if original in tag:
+                    return tag.replace(original, square, 1).replace(
+                        "/>",
+                        f' width="{SQUARE_EDGE}" height="{SQUARE_EDGE}" decoding="async"/>',
+                        1,
+                    )
+            return tag
+        if "aspect-[4/5]" in classes:  # the big photo on a detail page
+            for original, hero in images["heroes"].items():
+                if original in tag:
+                    return tag.replace(original, hero, 1).replace(
+                        "/>",
+                        f' width="{HERO_WIDTH}" height="{HERO_HEIGHT}" decoding="async"/>',
+                        1,
+                    )
+            return tag
         return tag
 
-    return CARD_IMG.sub(swap, text)
+    def swap_preload(match):
+        tag = match.group(0)
+        for original, hero in images["heroes"].items():
+            if original in tag:
+                return tag.replace(original, hero, 1)
+        return tag
+
+    text = IMG_TAG.sub(swap, text)
+    return re.sub(r'<link[^>]+rel="preload"[^>]*>', swap_preload, text)
 
 
 def site_host():
@@ -318,12 +376,12 @@ def main():
             pages.append(os.path.relpath(os.path.join(root, "index.html"), OUT))
 
     mapping = optimise_images() if Image else {}
-    cards = make_card_images()
-    if mapping or cards:
+    pet_images = make_pet_images()
+    if mapping or any(pet_images.values()):
         for page in pages:
             path = os.path.join(OUT, page)
             text = open(path, encoding="utf-8").read()
-            new = use_card_images(rewrite_refs(text, mapping), cards)
+            new = use_pet_images(rewrite_refs(text, mapping), pet_images)
             if new != text:
                 open(path, "w", encoding="utf-8").write(new)
         for root, _dirs, files in os.walk(OUT):

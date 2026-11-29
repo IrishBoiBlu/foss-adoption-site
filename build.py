@@ -140,6 +140,7 @@ ADOPT_INDEX = """<!doctype html>
 <meta name=\"viewport\" content=\"width=100%\"/>
 <meta http-equiv=\"refresh\" content=\"0; url=all/\"/>
 <link rel=\"canonical\" href=\"all/\"/>
+<meta name=\"description\" content=\"Every dog, cat and other animal available for adoption at Friends of the Stokes Shelter in Walnut Cove, North Carolina.\"/>
 <title>Adoptable pets | Friends of the Stokes Shelter</title>
 </head><body><p><a href=\"all/\">See all our adoptable pets</a></p></body></html>
 """
@@ -184,6 +185,9 @@ def main():
 
     shutil.copyfile("custom.css", os.path.join(ASSETS, "custom.css"))
     shutil.copyfile("nav.js", os.path.join(ASSETS, "nav.js"))
+
+    # Compression for the host: pages and CSS travel a fraction of their size.
+    shutil.copyfile("server-rules.htaccess", os.path.join(OUT, ".htaccess"))
     print(f"\n{len(pages)} pages, {len(url_map)} images downloaded")
 
 
