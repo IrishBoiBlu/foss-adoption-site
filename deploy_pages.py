@@ -214,6 +214,14 @@ def main():
         shutil.rmtree(OUT)
     shutil.copytree(SRC, OUT)
 
+    # GitHub Pages only serves files, so the staff area's PHP and server rules
+    # would be published as plain text there. Only the web host keeps them.
+    if os.environ.get("KEEP_SERVER_FILES", "").strip() != "1":
+        for root, _dirs, files in os.walk(OUT):
+            for name in files:
+                if name.endswith(".php") or name == ".htaccess":
+                    os.remove(os.path.join(root, name))
+
     changed = 0
     for root, _dirs, files in os.walk(OUT):
         for name in files:

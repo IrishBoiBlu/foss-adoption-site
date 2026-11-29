@@ -32,7 +32,13 @@ SKIP_NAMES = {".nojekyll", "CNAME", ".DS_Store", "Thumbs.db"}
 def stage():
     if not os.path.isdir("files/foss-clone"):
         raise SystemExit("files/foss-clone is missing - run ./refresh.sh first")
-    env = dict(os.environ, BASE_PATH="/", PUBLIC_DOMAIN=DOMAIN, OUT_DIR=STAGE)
+    env = dict(
+        os.environ,
+        BASE_PATH="/",
+        PUBLIC_DOMAIN=DOMAIN,
+        OUT_DIR=STAGE,
+        KEEP_SERVER_FILES="1",
+    )
     print(f"Staging the site for https://{DOMAIN}/ ...")
     subprocess.run([sys.executable, "deploy_pages.py"], env=env, check=True)
 

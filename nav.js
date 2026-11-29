@@ -169,7 +169,8 @@
   }
 
   /* --- Staff-managed settings: site name, logo, announcement, contact --- */
-  var ADMIN_ORIGIN = "https://shelter-staff-admin-0xjqut.freebuff.site";
+  // The staff area is part of this site now, so its settings live at /staff.
+  var ADMIN_ORIGIN = "/staff";
 
   /* Staff text for the page being viewed: heading and intro paragraph. */
   function pageSlug() {
@@ -213,7 +214,11 @@
     }
 
     if (cfg.logoUrl) {
-      var abs = /^https?:|^\/\//.test(cfg.logoUrl) ? cfg.logoUrl : ADMIN_ORIGIN + cfg.logoUrl;
+      var rawLogo = cfg.logoUrl || "";
+      var abs =
+        /^https?:|^\/\//.test(rawLogo) || rawLogo.indexOf("/staff/") === 0
+          ? rawLogo
+          : ADMIN_ORIGIN + rawLogo;
       var probe = new Image();
       probe.onload = function () {
         var mark = document.querySelector('header a[href] > span[aria-hidden="true"]');

@@ -1,0 +1,71 @@
+#!/bin/bash
+# Local check for the staff app: runs it against PHP's built-in server and
+# exercises the whole API. Not part of the published site.
+set -u
+ROOT=/workspace/chats/f6042c98247ce4b1de8664a4
+PHP=/tmp/php
+PORT=8791
+SITE=/tmp/stafftest
+
+rm -rf "$SITE"; mkdir -p "$SITE"
+cp -r "$ROOT/staff-web" "$SITE/staff"
+rm -rf "$SITE/staff/data"
+
+cat > "$SITE/router.php" <<'PHP'
+<?php
+$path = parse_url($_SERVER['REQUEST_URI'], PHP_URL_PATH);
+if (preg_match('#^/staff/api(/|$)#', $path)) {
+    $_SERVER['SCRIPT_NAME'] = '/staff/api.php';
+    require '/tmp/stafftest/staff/api.php';
+    return true;
+}
+return false;
+PHP
+
+cd "$SITE" || exit 1
+$PHP -S 127.0.0.1:$PORT router.php > "$SITE/server.log" 2>&1 &
+SERVER_PID=$!
+trap 'kill $SERVER_PID 2>/dev/null' EXIT
+sleep 2
+
+B="http://127.0.0.1:$PORT/staff/api"
+O="Origin: http://127.0.0.1:$PORT"
+J=(-c "$SITE/jar" -b "$SITE/jar")
+
+p() {
+  local label=$1; shift
+  printf "%-26s " "$label"
+  curl -s -m 10 -o "$SITE/out" -w "%{http_code} " "$@"
+  head -c 150 "$SITE/out" | tr '\n' ' '
+  echo
+}
+
+p "health" "$B/health"
+p "index.html" "http://127.0.0.1:$PORT/staff/"
+p "me (signed out)" "${J[@]}" "$B/me"
+p "login owner (setup)" -X POST -H "$O" -H 'content-type: application/json' -d '{"email":"irishboiblu@gmail.com"}' "${J[@]}" "$B/auth/login"
+p "set-password short" -X POST -H "$O" -H 'content-type: application/json' -d '{"email":"irishboiblu@gmail.com","password":"short"}' "${J[@]}" "$B/auth/set-password"
+p "set-password" -X POST -H "$O" -H 'content-type: application/json' -d '{"email":"irishboiblu@gmail.com","password":"Aurora-Ozzie-2710"}' "${J[@]}" "$B/auth/set-password"
+p "me (signed in)" "${J[@]}" "$B/me"
+p "settings save" -X PUT -H "$O" -H 'content-type: application/json' -d '{"site.name":"Friends of the Stokes Shelter","footer.contact_email":"hello@foss.bluhuskyinc.com","email.api_key":"sk_test_1234"}' "${J[@]}" "$B/settings"
+p "settings read" "${J[@]}" "$B/settings"
+p "staff list" "${J[@]}" "$B/staff"
+p "invite editor" -X POST -H "$O" -H 'content-type: application/json' -d '{"email":"new.person@example.com","role":"editor"}' "${J[@]}" "$B/staff"
+p "invite again (dup)" -X POST -H "$O" -H 'content-type: application/json' -d '{"email":"new.person@example.com","role":"editor"}' "${J[@]}" "$B/staff"
+p "logo upload" -X POST -H "$O" -F "logo=@$ROOT/staff-web/logo-default.png" "${J[@]}" "$B/logo"
+p "logo read" "${J[@]}" "$B/logo"
+p "invite cancel" -X DELETE -H "$O" "$B/invites/new.person%40example.com" "${J[@]}"
+p "audit (owner)" "${J[@]}" "$B/audit"
+p "cross-site refused" -X POST -H 'Origin: https://evil.example' -H 'content-type: application/json' -d '{"email":"x@y.z"}' "${J[@]}" "$B/auth/login"
+p "logout" -X POST -H "$O" "${J[@]}" "$B/auth/logout"
+p "me after logout" "${J[@]}" "$B/me"
+p "wrong password" -X POST -H "$O" -H 'content-type: application/json' -d '{"email":"irishboiblu@gmail.com","password":"nope-nope-nope"}' "${J[@]}" "$B/auth/login"
+p "login good" -X POST -H "$O" -H 'content-type: application/json' -d '{"email":"irishboiblu@gmail.com","password":"Aurora-Ozzie-2710"}' "${J[@]}" "$B/auth/login"
+p "me again" "${J[@]}" "$B/me"
+
+echo "--- data files ---"
+ls "$SITE/staff/data"
+echo "--- first bytes of one store ---"
+head -c 40 "$SITE/staff/data/invites.php"; echo
+echo "--- php diagnostics ---"
+grep -iE "error|warning|fatal|deprecated|notice" "$SITE/server.log" | grep -v "No syntax" | head -10
