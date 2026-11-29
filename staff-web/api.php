@@ -92,7 +92,7 @@ function defaults(): array
         'header.cta_url' => '/adopt/all/',
         'header.announcement' => '',
         'header.show_announcement' => 'false',
-        'footer.contact_email' => 'friendsofthestokesshelter@gmail.com',
+        'footer.contact_email' => 'hello@foss.bluhuskyinc.com',
         'email.provider' => 'resend',
         'email.from_name' => 'Friends of the Stokes Shelter',
         'email.from_address' => '',
