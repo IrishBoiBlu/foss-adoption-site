@@ -325,6 +325,7 @@
               <option value="gmail">Gmail or Google Workspace</option>
               <option value="brevo">Brevo</option>
               <option value="resend">Resend</option>
+              <option value="manual">Other mail server (set up by hand)</option>
             </select>
           </div>
           <div>
@@ -340,6 +341,32 @@
           <div>
             <label for="email.reply_to">Reply-to (optional)</label>
             <input type="email" id="email.reply_to" name="email.reply_to">
+          </div>
+        </div>
+        <div class="hidden" id="email-manual">
+          <div class="row">
+            <div>
+              <label for="email.smtp_host">Mail server</label>
+              <input type="text" id="email.smtp_host" name="email.smtp_host" placeholder="smtp.yourhost.com">
+            </div>
+            <div>
+              <label for="email.smtp_user">Username</label>
+              <input type="text" id="email.smtp_user" name="email.smtp_user" autocomplete="off" placeholder="you@yourshelter.org">
+            </div>
+          </div>
+          <div class="row">
+            <div>
+              <label for="email.smtp_security">Security</label>
+              <select id="email.smtp_security" name="email.smtp_security">
+                <option value="starttls">STARTTLS (usually port 587)</option>
+                <option value="ssl">SSL/TLS (usually port 465)</option>
+                <option value="none">None (not recommended)</option>
+              </select>
+            </div>
+            <div>
+              <label for="email.smtp_port">Port</label>
+              <input type="number" id="email.smtp_port" name="email.smtp_port" min="1" max="65535" placeholder="587">
+            </div>
           </div>
         </div>
         <label for="email.api_key" id="email-key-label">App password</label>
@@ -750,6 +777,8 @@ function applyEmailProvider() {
   const label = document.getElementById('email-key-label');
   const key = document.getElementById('email.api_key');
   if (!label || !key) return;
+  const manual = document.getElementById('email-manual');
+  if (manual) manual.classList.toggle('hidden', provider !== 'manual');
   if (provider === 'gmail') {
     $('#email-provider-hint').textContent =
       'Sends through a Google account or Google Workspace mailbox. In that account turn on 2-step verification, then create an app password (Google Account, Security, App passwords) and paste it here. The from-address must be that same address.';
@@ -760,6 +789,11 @@ function applyEmailProvider() {
       'Sends through Brevo. In Brevo open Settings, then SMTP & API, create an API key and paste it here. Add the from-address under Senders and verify it there first.';
     label.textContent = 'API key';
     key.placeholder = 'xkeysib-…';
+  } else if (provider === 'manual') {
+    $('#email-provider-hint').textContent =
+      'Sends through a mail server you type in yourself, such as the one your website host gives you. Copy the server name, port, security, username and password from your provider’s mail or cPanel settings, then send a test message.';
+    label.textContent = 'Password';
+    key.placeholder = 'Mailbox password or app password';
   } else {
     $('#email-provider-hint').textContent =
       'Sends through Resend. Create an API key at resend.com and paste it here; the from-address must use a domain you have verified there.';

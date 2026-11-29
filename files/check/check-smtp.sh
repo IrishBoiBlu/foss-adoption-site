@@ -86,7 +86,8 @@ cat > "$WORK/client.php" <<'PHP'
 require '/workspace/chats/f6042c98247ce4b1de8664a4/staff-web/smtp.php';
 $port = (int) $argv[1];
 $pass = $argv[2] ?? 'abcd efgh ijkl mnop';
-$result = smtp_send([
+$security = $argv[3] ?? '';
+$mail = [
     'host' => '127.0.0.1',
     'port' => $port,
     'tls' => false,
@@ -98,7 +99,12 @@ $result = smtp_send([
     'to' => 'person@example.org',
     'subject' => 'Your sign-in code is 483920',
     'text' => "Line one.\n.dot line\nLast line.",
-]);
+];
+// A hand-typed server passes security instead of the older tls flag.
+if ($security !== '') {
+    $mail['security'] = $security;
+}
+$result = smtp_send($mail);
 echo json_encode($result), "\n";
 PHP
 
@@ -107,6 +113,13 @@ SERVER_PID=$!
 sleep 1
 echo -n "send ok: "
 $PHP "$WORK/client.php" "$PORT"
+wait $SERVER_PID 2>/dev/null
+echo "--- explicit security=none (manual server) ---"
+python3 "$WORK/server.py" $((PORT + 2)) ok "$WORK/log3.txt" &
+SERVER_PID=$!
+sleep 1
+$PHP "$WORK/client.php" $((PORT + 2)) "abcd efgh ijkl mnop" none
+grep -c '^S: 250 2.0.0 queued' "$WORK/log3.txt" | sed 's/^/queued replies: /'
 wait $SERVER_PID 2>/dev/null
 echo "--- conversation ---"
 cat "$WORK/log.txt"

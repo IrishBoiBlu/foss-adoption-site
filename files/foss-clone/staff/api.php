@@ -23,8 +23,9 @@ const BOOTSTRAP_OWNER_EMAILS = ['dannyrcollinsjr@gmail.com', 'irishboiblu@gmail.
 const ROLES = ['owner', 'admin', 'editor'];
 
 // Sending mail: Google (Gmail or Google Workspace) over SMTP with an app
-// password, or the HTTP APIs from Brevo and Resend.
-const EMAIL_PROVIDERS = ['gmail', 'brevo', 'resend'];
+// password, the HTTP APIs from Brevo and Resend, or any other mail server
+// typed in by hand.
+const EMAIL_PROVIDERS = ['gmail', 'brevo', 'resend', 'manual'];
 const GMAIL_SMTP_HOST = 'smtp.gmail.com';
 const GMAIL_SMTP_PORT = 587;
 const BREVO_API = 'https://api.brevo.com/v3/smtp/email';
@@ -79,6 +80,11 @@ function admin_keys(): array
         'email.from_address',
         'email.reply_to',
         'email.api_key',
+        'email.smtp_host',
+        'email.smtp_port',
+        'email.smtp_security',
+        'email.smtp_user',
+        'email.smtp_pass',
         'google.client_id',
         'google.client_secret',
         'cloudflare.account_id',
@@ -89,7 +95,7 @@ function admin_keys(): array
 
 function secret_keys(): array
 {
-    return ['email.api_key', 'google.client_secret', 'cloudflare.api_token'];
+    return ['email.api_key', 'email.smtp_pass', 'google.client_secret', 'cloudflare.api_token'];
 }
 
 function defaults(): array
@@ -109,6 +115,13 @@ function defaults(): array
         'email.from_address' => '',
         'email.reply_to' => '',
         'email.api_key' => '',
+        // Any other mail server, set up by hand: host, port, security
+        // (starttls, ssl or none), username and password.
+        'email.smtp_host' => '',
+        'email.smtp_port' => '587',
+        'email.smtp_security' => 'starttls',
+        'email.smtp_user' => '',
+        'email.smtp_pass' => '',
         // 'true' only after a test message actually goes out, so a mistyped key
         // can never switch sign-in codes on and lock everyone out.
         'email.verified' => 'false',
@@ -478,8 +491,19 @@ function drop_session(): void
 
 /* -------------------------------------------------------------- email codes */
 
+function manual_ready(array $settings): bool
+{
+    return trim((string) ($settings['email.smtp_host'] ?? '')) !== ''
+        && trim((string) ($settings['email.from_address'] ?? '')) !== ''
+        && trim((string) ($settings['email.smtp_user'] ?? '')) !== ''
+        && (string) ($settings['email.smtp_pass'] ?? '') !== '';
+}
+
 function email_connected(array $settings): bool
 {
+    if (($settings['email.provider'] ?? 'resend') === 'manual') {
+        return manual_ready($settings) && $settings['email.verified'] === 'true';
+    }
     return $settings['email.api_key'] !== ''
         && $settings['email.from_address'] !== ''
         && $settings['email.verified'] === 'true';
@@ -634,6 +658,34 @@ function send_mail(array $settings, string $to, string $subject, string $text): 
         return ['ok' => false, 'detail' => gmail_error_text($sent)];
     }
 
+    if ($provider === 'manual') {
+        $security = (string) ($settings['email.smtp_security'] ?? 'starttls');
+        if (!in_array($security, ['starttls', 'ssl', 'none'], true)) {
+            $security = 'starttls';
+        }
+        $port = (int) ($settings['email.smtp_port'] ?? '');
+        if ($port <= 0) {
+            $port = $security === 'ssl' ? 465 : 587;
+        }
+        $sent = smtp_send([
+            'host' => $settings['email.smtp_host'],
+            'port' => $port,
+            'security' => $security,
+            'user' => $settings['email.smtp_user'],
+            'pass' => $settings['email.smtp_pass'],
+            'from_name' => $from_name,
+            'from_address' => $settings['email.from_address'],
+            'reply_to' => $settings['email.reply_to'],
+            'to' => $to,
+            'subject' => $subject,
+            'text' => $text,
+        ]);
+        if ($sent['ok']) {
+            return ['ok' => true];
+        }
+        return ['ok' => false, 'detail' => manual_error_text($sent)];
+    }
+
     if ($provider === 'brevo') {
         $payload = [
             'sender' => ['name' => $from_name, 'email' => $settings['email.from_address']],
@@ -696,6 +748,31 @@ function gmail_error_text(array $sent): string
         return 'Google would not accept that recipient address. Google said: ' . $server;
     }
     return $server !== '' ? 'Google said: ' . $server : 'The message could not be handed to Google.';
+}
+
+// A hand-typed mail server answers with codes too; name the setting to check.
+function manual_error_text(array $sent): string
+{
+    $stage = (string) ($sent['stage'] ?? '');
+    $server = (string) ($sent['detail'] ?? '');
+    if ($stage === 'connect') {
+        return trim(
+            'The site could not reach that mail server. Check the server name and port, and that your host allows outgoing mail on that port. ' . $server
+        );
+    }
+    if ($stage === 'tls' || $stage === 'starttls') {
+        return 'The secure connection to the mail server failed. Try the other security choice (STARTTLS is usually port 587, SSL/TLS usually port 465). ' . $server;
+    }
+    if ($stage === 'auth') {
+        return 'The mail server refused that username or password. Check both, and use an app password if the mailbox has 2-step verification on. Server said: ' . $server;
+    }
+    if ($stage === 'sender') {
+        return 'The mail server will not send as that from-address. Use the address the mailbox belongs to. Server said: ' . $server;
+    }
+    if ($stage === 'recipient') {
+        return 'The mail server would not accept that recipient address. Server said: ' . $server;
+    }
+    return $server !== '' ? 'The mail server said: ' . $server : 'The message could not be handed to the mail server.';
 }
 
 // Brevo's replies are short codes; say what the fix is instead.
@@ -1346,6 +1423,11 @@ if ($route === '/settings' && $method === 'PUT') {
         in_array('email.api_key', $changed, true)
         || in_array('email.from_address', $changed, true)
         || in_array('email.provider', $changed, true)
+        || in_array('email.smtp_host', $changed, true)
+        || in_array('email.smtp_port', $changed, true)
+        || in_array('email.smtp_security', $changed, true)
+        || in_array('email.smtp_user', $changed, true)
+        || in_array('email.smtp_pass', $changed, true)
     ) {
         $current['email.verified'] = 'false';
     }
@@ -1513,11 +1595,17 @@ if ($route === '/email/test' && $method === 'POST') {
         json_out(['error' => 'Only admins can test email.'], 403);
     }
     $current = read_settings();
-    if ($current['email.api_key'] === '') {
-        json_out(['error' => 'Add the email API key or app password first.'], 400);
-    }
-    if ($current['email.from_address'] === '') {
-        json_out(['error' => 'Add a "from" address first.'], 400);
+    if ($current['email.provider'] === 'manual') {
+        if (!manual_ready($current)) {
+            json_out(['error' => 'Add the mail server, port, username, password and from address first.'], 400);
+        }
+    } else {
+        if ($current['email.api_key'] === '') {
+            json_out(['error' => 'Add the email API key or app password first.'], 400);
+        }
+        if ($current['email.from_address'] === '') {
+            json_out(['error' => 'Add a "from" address first.'], 400);
+        }
     }
     $sent = send_mail($current, $actor, 'Test message from your shelter site', 'This is a test. If you can read this, the site can send email.');
     audit('email.test', 'sent=' . ($sent['ok'] ? 'yes' : 'no'), $actor);
@@ -1525,7 +1613,7 @@ if ($route === '/email/test' && $method === 'POST') {
         $detail = (string) ($sent['detail'] ?? '');
         // Google's and Brevo's explanations are already written for a person;
         // Resend's is JSON.
-        $error = in_array($current['email.provider'], ['gmail', 'brevo'], true) && $detail !== ''
+        $error = in_array($current['email.provider'], ['gmail', 'brevo', 'manual'], true) && $detail !== ''
             ? $detail
             : 'The email service refused the message.';
         json_out(['error' => $error, 'detail' => $detail], 400);

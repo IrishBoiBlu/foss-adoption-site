@@ -90,6 +90,10 @@ p "login good" -X POST -H "$O" -H 'content-type: application/json' -d '{"email":
 p "me again" "${J[@]}" "$B/me"
 p "brevo provider" -X PUT -H "$O" -H 'content-type: application/json' -d '{"email.provider":"brevo","email.from_address":"shelter@example.com","email.api_key":"xkeysib-test"}' "${J[@]}" "$B/settings"
 p "email test (brevo)" -X POST -H "$O" "${J[@]}" "$B/email/test"
+p "manual provider" -X PUT -H "$O" -H 'content-type: application/json' -d '{"email.provider":"manual","email.from_address":"hello@foss.bluhuskyinc.com","email.api_key":"","email.smtp_host":"127.0.0.1","email.smtp_port":"1","email.smtp_security":"none","email.smtp_user":"hello@foss.bluhuskyinc.com","email.smtp_pass":"manual-secret-pass"}' "${J[@]}" "$B/settings"
+p "email test (manual)" -X POST -H "$O" "${J[@]}" "$B/email/test"
+echo -n "manual password hidden: "; curl -s "${J[@]}" "$B/settings" | grep -c 'manual-secret-pass'
+echo -n "manual password saved: "; curl -s "${J[@]}" "$B/settings" | grep -o '"email.smtp_pass__set":[a-z]*'
 p "google settings" -X PUT -H "$O" -H 'content-type: application/json' -d '{"google.client_id":"abc.apps.googleusercontent.com","google.client_secret":"GOCSPX-test"}' "${J[@]}" "$B/settings"
 echo -n "google secret hidden: "; curl -s "${J[@]}" "$B/settings" | grep -c 'GOCSPX-test'
 printf "%-26s " "google start"; curl -s -m 10 -o /dev/null -D - "${J[@]}" "$B/auth/google/start" | tr -d '\r' | grep -iE '^(HTTP/|location:)' | tr '\n' ' '; echo

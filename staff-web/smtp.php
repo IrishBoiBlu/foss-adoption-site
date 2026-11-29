@@ -32,8 +32,9 @@ function smtp_ok(array $reply, array $codes): bool
 
 /**
  * Sends a plain-text message. Configuration:
- * host, port, tls (bool), user, pass, from_name, from_address, reply_to, to,
- * subject, text.
+ * host, port, security (starttls, ssl or none), user, pass, from_name,
+ * from_address, reply_to, to, subject, text. An older caller can pass
+ * tls (bool) instead of security.
  *
  * @return array{ok: bool, stage?: string, code?: int, detail?: string}
  */
@@ -41,7 +42,12 @@ function smtp_send(array $mail): array
 {
     $host = (string) ($mail['host'] ?? 'smtp.gmail.com');
     $port = (int) ($mail['port'] ?? 587);
-    $use_tls = (bool) ($mail['tls'] ?? true);
+    $security = strtolower(trim((string) ($mail['security'] ?? '')));
+    if ($security === '') {
+        $security = (bool) ($mail['tls'] ?? true) ? 'starttls' : 'none';
+    }
+    $use_tls = $security === 'starttls';
+    $implicit_tls = $security === 'ssl';
     $user = (string) ($mail['user'] ?? '');
     $pass = str_replace(' ', '', (string) ($mail['pass'] ?? ''));
     $from = (string) ($mail['from_address'] ?? $user);
@@ -53,7 +59,7 @@ function smtp_send(array $mail): array
     $errstr = '';
     $context = stream_context_create(['ssl' => ['peer_name' => $host, 'SNI_enabled' => true]]);
     $socket = @stream_socket_client(
-        'tcp://' . $host . ':' . $port,
+        ($implicit_tls ? 'ssl://' : 'tcp://') . $host . ':' . $port,
         $errno,
         $errstr,
         20,
