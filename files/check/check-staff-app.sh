@@ -88,6 +88,12 @@ p "me after logout" "${J[@]}" "$B/me"
 p "wrong password" -X POST -H "$O" -H 'content-type: application/json' -d '{"email":"irishboiblu@gmail.com","password":"nope-nope-nope"}' "${J[@]}" "$B/auth/login"
 p "login good" -X POST -H "$O" -H 'content-type: application/json' -d '{"email":"irishboiblu@gmail.com","password":"Aurora-Ozzie-2710"}' "${J[@]}" "$B/auth/login"
 p "me again" "${J[@]}" "$B/me"
+p "brevo provider" -X PUT -H "$O" -H 'content-type: application/json' -d '{"email.provider":"brevo","email.from_address":"shelter@example.com","email.api_key":"xkeysib-test"}' "${J[@]}" "$B/settings"
+p "email test (brevo)" -X POST -H "$O" "${J[@]}" "$B/email/test"
+p "google settings" -X PUT -H "$O" -H 'content-type: application/json' -d '{"google.client_id":"abc.apps.googleusercontent.com","google.client_secret":"GOCSPX-test"}' "${J[@]}" "$B/settings"
+echo -n "google secret hidden: "; curl -s "${J[@]}" "$B/settings" | grep -c 'GOCSPX-test'
+printf "%-26s " "google start"; curl -s -m 10 -o /dev/null -D - "${J[@]}" "$B/auth/google/start" | tr -d '\r' | grep -iE '^(HTTP/|location:)' | tr '\n' ' '; echo
+printf "%-26s " "google bad state"; curl -s -m 10 -o /dev/null -D - "${J[@]}" "$B/auth/google/callback?state=wrong&code=x" | tr -d '\r' | grep -i '^location:' | tr '\n' ' '; echo
 
 echo "--- data files ---"
 ls "$SITE/staff/data"

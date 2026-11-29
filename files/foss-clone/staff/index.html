@@ -75,6 +75,13 @@
   .pill.off { background: #f2e7e2; color: var(--danger); }
   .logo-preview { display: flex; align-items: center; gap: 14px; margin-top: 10px; }
   .logo-preview img { height: 54px; width: auto; border: 1px solid var(--line); border-radius: 8px; background: #fff; padding: 4px; }
+  a.google-btn {
+    display: block; box-sizing: border-box; text-decoration: none; background: #fff; color: var(--ink);
+    border: 1px solid var(--line); border-radius: 999px; padding: 10px 16px; font-weight: 600; font-size: 14px;
+  }
+  a.google-btn:hover { border-color: var(--brand); background: var(--brand-soft); }
+  .or-line { display: flex; align-items: center; gap: 10px; color: var(--ink-soft); font-size: 12px; margin: 18px 0 6px; }
+  .or-line::before, .or-line::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
   .center-card { max-width: 460px; margin: 14vh auto; text-align: center; }
   .center-card .card { text-align: center; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
@@ -126,6 +133,9 @@
     <p class="hint">Friends of the Stokes Shelter</p>
     <p class="hint" id="signin-first-time">First time here? Type your email and press Sign in. You'll be asked to choose a password.</p>
     <p id="signin-note" class="hint hidden"></p>
+
+    <a class="google-btn hidden" id="google-signin" href="/staff/api/auth/google/start">Continue with Google</a>
+    <div class="or-line hidden" id="google-or">or use your email</div>
 
     <form id="login-form">
       <label for="login-email">Email</label>
@@ -186,13 +196,14 @@
     <button data-page="pages" data-pages>Edit pages</button>
     <button data-page="staff" data-manage>Staff &amp; access</button>
     <button data-page="email" data-settings>Email</button>
+    <button data-page="signin" data-settings>Sign-in options</button>
     <button data-page="cloudflare" data-settings>Cloudflare security</button>
     <button data-page="account">My account</button>
   </nav>
   <main>
     <div class="topbar">
       <h1 id="page-title">Site &amp; header</h1>
-      <div class="who"><strong id="who-name">—</strong><span id="who-role"></span></div>
+      <div class="who"><strong id="who-name">—</strong><span id="who-role"></span><button class="ghost" type="button" data-signout style="margin-top:8px;padding:5px 13px;font-size:12.5px">Sign out</button></div>
     </div>
 
     <section data-panel="site">
@@ -312,6 +323,7 @@
             <label for="email.provider">Service</label>
             <select id="email.provider" name="email.provider">
               <option value="gmail">Gmail or Google Workspace</option>
+              <option value="brevo">Brevo</option>
               <option value="resend">Resend</option>
             </select>
           </div>
@@ -337,6 +349,24 @@
           <button class="primary" type="submit">Save email settings</button>
           <button class="ghost" type="button" id="email-test">Send a test email</button>
           <span class="status" data-status="email"></span>
+        </div>
+      </form>
+    </section>
+
+    <section data-panel="signin" class="hidden">
+      <form class="card" id="google-form">
+        <h2>Sign in with Google</h2>
+        <p class="hint">Adds a “Continue with Google” button to the sign-in screen. Staff still have to be on the staff list, so this only saves them typing a password. Create a Web application OAuth client in Google Cloud (APIs &amp; Services, Credentials), paste the two values below, and add the redirect address shown at the bottom to that client.</p>
+        <label for="google.client_id">Client ID</label>
+        <input type="text" id="google.client_id" name="google.client_id" placeholder="1234abcd.apps.googleusercontent.com">
+        <label for="google.client_secret">Client secret</label>
+        <input type="password" id="google.client_secret" name="google.client_secret" placeholder="GOCSPX-…" autocomplete="off">
+        <p class="hint" id="google-key-hint" style="margin-top:6px"></p>
+        <label for="google-redirect">Authorised redirect URI</label>
+        <input type="text" id="google-redirect" readonly value="/staff/api/auth/google/callback" style="font-family:ui-monospace,monospace;font-size:13px;background:#f4f1ea">
+        <div class="actions">
+          <button class="primary" type="submit">Save Google sign-in</button>
+          <span class="status" data-status="google"></span>
         </div>
       </form>
     </section>
@@ -412,6 +442,8 @@ async function boot() {
     showLoginStep('login-form');
     show('signin');
     await refreshLoginState();
+    if (pendingNotice) loginStatus('login-status', pendingNotice.text, pendingNotice.kind);
+    pendingNotice = null;
     return;
   }
   if (!state.me.member) {
@@ -435,8 +467,18 @@ async function boot() {
 
 /* --------------------------------------------------------------- sign in flow */
 
-const loginState = { email: '', password: '' };
+const loginState = { email: '', password: '', google: false };
 const JSON_HEADERS = { 'content-type': 'application/json' };
+const GOOGLE_NOTES = {
+  off: 'Google sign-in is not set up yet. An owner can add it under Sign-in options.',
+  state: 'That Google sign-in link expired or came from another browser. Try again.',
+  cancelled: 'Google sign-in was cancelled, so nothing changed.',
+  token: 'Google did not finish the sign-in. Try again in a moment.',
+  verify: 'Google did not confirm a verified email address for that account.',
+  notstaff: 'That Google account is not on the staff list. Ask an owner to add it first.',
+  paused: 'That account is paused. Ask an owner.',
+};
+let pendingNotice = null;
 
 function loginStatus(id, message, kind) {
   const el = $('#' + id);
@@ -449,6 +491,9 @@ function showLoginStep(step) {
   for (const id of ['login-form', 'code-form', 'setup-form']) $('#' + id).classList.toggle('hidden', id !== step);
   // The sign-up notes only belong above the email and password boxes.
   for (const id of ['signin-first-time', 'signin-note']) $('#' + id).classList.toggle('hidden', step !== 'login-form');
+  const showGoogle = step === 'login-form' && loginState.google;
+  $('#google-signin').classList.toggle('hidden', !showGoogle);
+  $('#google-or').classList.toggle('hidden', !showGoogle);
 }
 
 async function refreshLoginState() {
@@ -465,6 +510,9 @@ async function refreshLoginState() {
     $('#setup-code-hint').textContent = state.emailConnected
       ? 'Press “Email me a code”, type the code it sends, then choose your password.'
       : 'Email is not connected and tested yet, so no emailed code is needed for this first sign-in.';
+    loginState.google = !!state.googleLogin;
+    $('#google-signin').classList.toggle('hidden', !loginState.google);
+    $('#google-or').classList.toggle('hidden', !loginState.google);
   } catch (err) {
     // The sign-in form works without the note.
   }
@@ -590,16 +638,56 @@ $('#setup-form').addEventListener('submit', async (e) => {
 
 $('#setup-back').addEventListener('click', () => showLoginStep('login-form'));
 
-$$('[data-signout]').forEach((button) =>
-  button.addEventListener('click', async () => {
-    try {
-      await api('/api/auth/logout', { method: 'POST' });
-    } catch (err) {
-      // The session may already be gone; reloading still shows the sign-in screen.
-    }
-    location.reload();
-  })
-);
+$$('[data-signout]').forEach((button) => button.addEventListener('click', signOut));
+
+// Sign out only reports success once the server has confirmed the session is
+// gone, so staff are never left believing they signed out when they did not.
+async function signOut() {
+  const buttons = $$('[data-signout]');
+  buttons.forEach((b) => { b.disabled = true; });
+  buttons[0] && toast('Signing out…');
+  let confirmed = false;
+  try {
+    await api('/api/auth/logout', { method: 'POST' });
+  } catch (err) {
+    // A dead session is still a signed-out session; /me below decides.
+  }
+  try {
+    const me = await api('/api/me');
+    confirmed = !me.signedIn;
+  } catch (err) {
+    confirmed = false;
+  }
+  buttons.forEach((b) => { b.disabled = false; });
+  if (!confirmed) {
+    toast('Could not sign out. Check your connection and try again.');
+    setStatus('staff', 'Sign out did not finish, so you are still signed in.', 'err');
+    return;
+  }
+  // Nothing from the old session stays in the page.
+  state.me = null;
+  state.settings = null;
+  state.role = null;
+  state.permissions = {};
+  editor.dirty = false;
+  editor.doc = null;
+  editor.path = null;
+  editor.photo = null;
+  $('#editor-frame').removeAttribute('srcdoc');
+  $('#page-editor').classList.add('hidden');
+  $('#page-list-card').classList.remove('hidden');
+  $('main').classList.remove('editing');
+  for (const id of ['login-password', 'login-code', 'setup-password', 'setup-code']) {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  }
+  history.replaceState(null, '', location.pathname);
+  showLoginStep('login-form');
+  show('signin');
+  loginStatus('login-status', 'You are signed out. This device no longer has access to the staff area.', 'ok');
+  await refreshLoginState();
+  toast('Signed out');
+}
 
 function go(page) {
   const panel = $(`[data-panel="${page}"]`);
@@ -607,7 +695,7 @@ function go(page) {
   $$('section[data-panel]').forEach((s) => s.classList.add('hidden'));
   panel.classList.remove('hidden');
   $$('nav.side button').forEach((b) => b.toggleAttribute('aria-current', b.dataset.page === page));
-  const titles = { site: 'Site & header', logo: 'Logo', pages: 'Edit pages', staff: 'Staff & access', email: 'Email connection', cloudflare: 'Cloudflare security', account: 'My account' };
+  const titles = { site: 'Site & header', logo: 'Logo', pages: 'Edit pages', staff: 'Staff & access', email: 'Email connection', signin: 'Sign-in options', cloudflare: 'Cloudflare security', account: 'My account' };
   $('#page-title').textContent = titles[page] || 'Staff area';
   history.replaceState(null, '', '#' + page);
 }
@@ -615,7 +703,7 @@ function go(page) {
 async function loadSettings() {
   const data = await api('/api/settings');
   state.settings = data.settings;
-  for (const form of ['#site-form', '#email-form', '#cf-form']) {
+  for (const form of ['#site-form', '#email-form', '#google-form', '#cf-form']) {
     for (const input of $$('input, textarea, select', $(form))) {
       const key = input.name;
       if (!key || !(key in data.settings)) continue;
@@ -627,6 +715,8 @@ async function loadSettings() {
   }
   applyEmailProvider();
   $('#email-key-hint').textContent = data.settings['email.api_key__set'] ? 'A secret is saved. Leave blank to keep it.' : 'Nothing saved yet.';
+  $('#google-key-hint').textContent = data.settings['google.client_secret__set'] ? 'A client secret is saved. Leave blank to keep it.' : 'Nothing saved yet.';
+  if (state.me && state.me.googleRedirect) $('#google-redirect').value = state.me.googleRedirect;
   $('#cf-key-hint').textContent = data.settings['cloudflare.api_token__set'] ? 'A token is saved. Leave blank to keep it.' : 'No token saved yet.';
 }
 
@@ -665,6 +755,11 @@ function applyEmailProvider() {
       'Sends through a Google account or Google Workspace mailbox. In that account turn on 2-step verification, then create an app password (Google Account, Security, App passwords) and paste it here. The from-address must be that same address.';
     label.textContent = 'App password';
     key.placeholder = 'abcd efgh ijkl mnop';
+  } else if (provider === 'brevo') {
+    $('#email-provider-hint').textContent =
+      'Sends through Brevo. In Brevo open Settings, then SMTP & API, create an API key and paste it here. Add the from-address under Senders and verify it there first.';
+    label.textContent = 'API key';
+    key.placeholder = 'xkeysib-…';
   } else {
     $('#email-provider-hint').textContent =
       'Sends through Resend. Create an API key at resend.com and paste it here; the from-address must use a domain you have verified there.';
@@ -677,6 +772,10 @@ document.getElementById('email.provider').addEventListener('change', applyEmailP
 
 $('#site-form').addEventListener('submit', (e) => { e.preventDefault(); save('#site-form', 'site'); });
 $('#email-form').addEventListener('submit', (e) => { e.preventDefault(); save('#email-form', 'email'); });
+$('#google-form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  save('#google-form', 'google');
+});
 $('#cf-form').addEventListener('submit', (e) => { e.preventDefault(); save('#cf-form', 'cloudflare'); });
 
 $('#logo-form').addEventListener('submit', async (e) => {
@@ -702,7 +801,9 @@ $('#email-test').addEventListener('click', async () => {
     const res = await api('/api/email/test', { method: 'POST' });
     setStatus('email', `Test sent to ${res.sentTo}`, 'ok');
   } catch (err) {
-    setStatus('email', err.message + (err.body?.detail ? ` (${String(err.body.detail).slice(0, 140)})` : ''), 'err');
+    const detail = err.body?.detail ? String(err.body.detail) : '';
+    const heard = detail !== '' && !err.message.includes(detail.slice(0, 24));
+    setStatus('email', err.message + (heard ? ` (${detail.slice(0, 140)})` : ''), 'err');
   }
 });
 
@@ -1083,6 +1184,16 @@ $('#staff-form').addEventListener('submit', async (e) => {
 });
 
 $$('nav.side button').forEach((b) => b.addEventListener('click', () => go(b.dataset.page)));
+
+// Google sends people back with ?google=<reason> when something went wrong.
+const googleWhy = new URLSearchParams(location.search).get('google');
+if (googleWhy) {
+  history.replaceState(null, '', location.pathname);
+  pendingNotice = {
+    text: GOOGLE_NOTES[googleWhy] || 'Google sign-in did not finish. Try again in a moment.',
+    kind: 'err',
+  };
+}
 
 boot().catch((err) => {
   $('#booting').innerHTML = `<div class="card"><h1>Could not open the staff area</h1><p>${err.message}</p></div>`;

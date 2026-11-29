@@ -22,11 +22,12 @@ const BOOTSTRAP_OWNER_EMAILS = ['dannyrcollinsjr@gmail.com', 'irishboiblu@gmail.
 
 const ROLES = ['owner', 'admin', 'editor'];
 
-// Sending mail: either Google (Gmail or Google Workspace) over SMTP with an app
-// password, or Resend's HTTP API.
-const EMAIL_PROVIDERS = ['gmail', 'resend'];
+// Sending mail: Google (Gmail or Google Workspace) over SMTP with an app
+// password, or the HTTP APIs from Brevo and Resend.
+const EMAIL_PROVIDERS = ['gmail', 'brevo', 'resend'];
 const GMAIL_SMTP_HOST = 'smtp.gmail.com';
 const GMAIL_SMTP_PORT = 587;
+const BREVO_API = 'https://api.brevo.com/v3/smtp/email';
 
 require_once __DIR__ . '/smtp.php';
 
@@ -78,6 +79,8 @@ function admin_keys(): array
         'email.from_address',
         'email.reply_to',
         'email.api_key',
+        'google.client_id',
+        'google.client_secret',
         'cloudflare.account_id',
         'cloudflare.zone_id',
         'cloudflare.api_token',
@@ -86,7 +89,7 @@ function admin_keys(): array
 
 function secret_keys(): array
 {
-    return ['email.api_key', 'cloudflare.api_token'];
+    return ['email.api_key', 'google.client_secret', 'cloudflare.api_token'];
 }
 
 function defaults(): array
@@ -109,6 +112,10 @@ function defaults(): array
         // 'true' only after a test message actually goes out, so a mistyped key
         // can never switch sign-in codes on and lock everyone out.
         'email.verified' => 'false',
+        // Sign in with Google. Both values come from a Google Cloud OAuth
+        // client; while they are blank the Google button stays hidden.
+        'google.client_id' => '',
+        'google.client_secret' => '',
         'cloudflare.account_id' => '',
         'cloudflare.zone_id' => '',
         'cloudflare.api_token' => '',
@@ -542,6 +549,66 @@ function http_get_json(string $url, array $headers): array
     return [$status, is_string($text) ? $text : ''];
 }
 
+function http_post_form(string $url, array $fields): array
+{
+    $body = http_build_query($fields);
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_POST => true,
+            CURLOPT_POSTFIELDS => $body,
+            CURLOPT_HTTPHEADER => ['content-type: application/x-www-form-urlencoded'],
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 20,
+        ]);
+        $text = curl_exec($ch);
+        $status = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        return [$status, is_string($text) ? $text : ''];
+    }
+    $stream = stream_context_create([
+        'http' => [
+            'method' => 'POST',
+            'header' => 'content-type: application/x-www-form-urlencoded',
+            'content' => $body,
+            'timeout' => 20,
+            'ignore_errors' => true,
+        ],
+    ]);
+    $text = @file_get_contents($url, false, $stream);
+    $status = 0;
+    foreach ($http_response_header ?? [] as $line) {
+        if (preg_match('#^HTTP/\S+\s+(\d{3})#', $line, $m)) {
+            $status = (int) $m[1];
+        }
+    }
+    return [$status, is_string($text) ? $text : ''];
+}
+
+/* ----------------------------------------------------------- google sign in */
+
+const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
+const GOOGLE_TOKEN_URL = 'https://oauth2.googleapis.com/token';
+const GOOGLE_USERINFO_URL = 'https://openidconnect.googleapis.com/v1/userinfo';
+const GOOGLE_STATE_COOKIE = 'staff_oauth';
+
+function google_configured(array $settings): bool
+{
+    return $settings['google.client_id'] !== '' && $settings['google.client_secret'] !== '';
+}
+
+// This exact address has to be typed into the Google Cloud OAuth client.
+function google_redirect_uri(): string
+{
+    return origin_base() . '/staff/api/auth/google/callback';
+}
+
+function clear_state_cookie(): void
+{
+    $secure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? '; Secure' : '';
+    header('Set-Cookie: ' . GOOGLE_STATE_COOKIE . '=; Path=/staff; HttpOnly; SameSite=Lax; Max-Age=0' . $secure, false);
+}
+
 function send_mail(array $settings, string $to, string $subject, string $text): array
 {
     $from_name = $settings['email.from_name'] !== '' ? $settings['email.from_name'] : 'Friends of the Stokes Shelter';
@@ -566,6 +633,28 @@ function send_mail(array $settings, string $to, string $subject, string $text): 
         }
         return ['ok' => false, 'detail' => gmail_error_text($sent)];
     }
+
+    if ($provider === 'brevo') {
+        $payload = [
+            'sender' => ['name' => $from_name, 'email' => $settings['email.from_address']],
+            'to' => [['email' => $to]],
+            'subject' => $subject,
+            'textContent' => $text,
+        ];
+        if ($settings['email.reply_to'] !== '') {
+            $payload['replyTo'] = ['email' => $settings['email.reply_to']];
+        }
+        [$status, $body] = http_post_json(
+            BREVO_API,
+            $payload,
+            ['api-key: ' . $settings['email.api_key'], 'accept: application/json']
+        );
+        if ($status < 200 || $status >= 300) {
+            return ['ok' => false, 'detail' => brevo_error_text($status, $body)];
+        }
+        return ['ok' => true];
+    }
+
     $payload = [
         'from' => $from_name . ' <' . $settings['email.from_address'] . '>',
         'to' => [$to],
@@ -607,6 +696,33 @@ function gmail_error_text(array $sent): string
         return 'Google would not accept that recipient address. Google said: ' . $server;
     }
     return $server !== '' ? 'Google said: ' . $server : 'The message could not be handed to Google.';
+}
+
+// Brevo's replies are short codes; say what the fix is instead.
+function brevo_error_text(int $status, string $body): string
+{
+    $parsed = json_decode($body, true);
+    $message = is_array($parsed) ? (string) ($parsed['message'] ?? '') : '';
+    if ($message === '' && is_array($parsed)) {
+        $message = (string) ($parsed['code'] ?? '');
+    }
+    $said = $message !== '' ? ' Brevo said: ' . $message : '';
+    if ($status === 0) {
+        return 'The site could not reach Brevo at all. The host may be blocking outgoing web requests.';
+    }
+    if ($status === 401 || $status === 403) {
+        return 'Brevo did not accept the API key. Copy it again from Brevo under Settings, SMTP & API, API keys (it starts with xkeysib-).' . $said;
+    }
+    if ($status === 400 && stripos($body . ' ' . $message, 'sender') !== false) {
+        return 'Brevo will not send as that from-address. Add and verify it under Senders in Brevo, then use the same address here.' . $said;
+    }
+    if ($status === 400 && stripos($body . ' ' . $message, 'recipient') !== false) {
+        return 'Brevo would not accept that recipient address.' . $said;
+    }
+    if ($status === 402 || $status === 429) {
+        return 'Brevo stopped the message: the account has hit a sending limit or run out of credit.' . $said;
+    }
+    return 'Brevo refused the message.' . $said;
 }
 
 function code_hash(string $email, string $purpose, string $code): string
@@ -796,7 +912,146 @@ if ($route === '/health') {
 /* ------------------------------------------------------------------ sign in */
 
 if ($route === '/auth/state' && $method === 'GET') {
-    json_out(['emailConnected' => email_connected($settings)]);
+    json_out([
+        'emailConnected' => email_connected($settings),
+        'googleLogin' => google_configured($settings),
+        'googleRedirect' => google_redirect_uri(),
+    ]);
+}
+
+// Sign in with Google. The state value is kept in a short-lived cookie so a
+// reply from anywhere other than the page that started the sign-in is refused.
+if ($route === '/auth/google/start' && $method === 'GET') {
+    if (!google_configured($settings)) {
+        header('Location: /staff/?google=off');
+        exit;
+    }
+    $state = random_token();
+    $secure = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off') ? '; Secure' : '';
+    header(
+        'Set-Cookie: ' . GOOGLE_STATE_COOKIE . '=' . $state . '; Path=/staff; HttpOnly; SameSite=Lax; Max-Age=600' . $secure,
+        false
+    );
+    audit('auth.google_start', 'sent to Google');
+    header('Location: ' . GOOGLE_AUTH_URL . '?' . http_build_query([
+        'client_id' => $settings['google.client_id'],
+        'redirect_uri' => google_redirect_uri(),
+        'response_type' => 'code',
+        'scope' => 'openid email profile',
+        'state' => $state,
+        'prompt' => 'select_account',
+    ]));
+    exit;
+}
+
+if ($route === '/auth/google/callback' && $method === 'GET') {
+    $back = function (string $why): void {
+        clear_state_cookie();
+        header('Location: /staff/?google=' . $why);
+        exit;
+    };
+    if (!google_configured($settings)) {
+        $back('off');
+    }
+    $state = (string) ($_GET['state'] ?? '');
+    $cookie = read_cookie(GOOGLE_STATE_COOKIE);
+    if ($cookie === null || $state === '' || !safe_equal($cookie, $state)) {
+        $back('state');
+    }
+    if ((string) ($_GET['error'] ?? '') !== '') {
+        $back('cancelled');
+    }
+    $code = (string) ($_GET['code'] ?? '');
+    if ($code === '') {
+        $back('state');
+    }
+
+    [$tstatus, $tbody] = http_post_form(GOOGLE_TOKEN_URL, [
+        'code' => $code,
+        'client_id' => $settings['google.client_id'],
+        'client_secret' => $settings['google.client_secret'],
+        'redirect_uri' => google_redirect_uri(),
+        'grant_type' => 'authorization_code',
+    ]);
+    $token = json_decode($tbody, true);
+    if ($tstatus < 200 || $tstatus >= 300 || !is_array($token) || empty($token['access_token'])) {
+        audit('auth.google_failed', 'token exchange failed');
+        $back('token');
+    }
+
+    // Google answers this over TLS in reply to our own client secret, so the
+    // address is trustworthy without checking a token signature by hand.
+    [$ustatus, $ubody] = http_get_json(GOOGLE_USERINFO_URL, ['authorization: Bearer ' . $token['access_token']]);
+    $info = json_decode($ubody, true);
+    $email = mb_strtolower(trim((string) (is_array($info) ? ($info['email'] ?? '') : '')));
+    $verified = is_array($info) && ($info['email_verified'] ?? false);
+    if ($ustatus < 200 || $ustatus >= 300 || $email === '' || !$verified) {
+        audit('auth.google_failed', 'no verified address');
+        $back('verify');
+    }
+
+    [$user, $invite] = staff_for($email);
+    if ($user === null && $invite === null) {
+        audit('auth.google_denied', 'not on the staff list', $email);
+        $back('notstaff');
+    }
+    if ($user !== null && ($user['status'] ?? 'active') !== 'active') {
+        audit('auth.google_denied', 'account paused', $email);
+        $back('paused');
+    }
+
+    $name = (string) ($info['name'] ?? '');
+    if ($user === null) {
+        // Invited but never chose a password: Google has now proved the address,
+        // so the account can start here.
+        $role = in_array($email, BOOTSTRAP_OWNER_EMAILS, true) ? 'owner' : (string) ($invite['role'] ?? 'editor');
+        $users = all_users();
+        $id = next_user_id($users);
+        $users[] = [
+            'id' => $id,
+            'email' => $email,
+            'name' => $name !== '' ? $name : null,
+            'role' => $role,
+            'status' => 'active',
+            'created_at' => now_iso(),
+            'last_seen_at' => now_iso(),
+            'password_hash' => null,
+            'password_updated_at' => null,
+        ];
+        save_users($users);
+        save_invites(array_values(array_filter(
+            all_invites(),
+            fn ($row) => mb_strtolower((string) ($row['email'] ?? '')) !== $email
+        )));
+        audit('staff.google_sign_up', 'role=' . $role, $email);
+    } else {
+        $id = (int) $user['id'];
+        $users = all_users();
+        foreach ($users as $index => $row) {
+            if ((int) $row['id'] === $id) {
+                $users[$index]['last_seen_at'] = now_iso();
+                if (($row['name'] ?? null) === null && $name !== '') {
+                    $users[$index]['name'] = $name;
+                }
+            }
+        }
+        save_users($users);
+        if (in_array($email, BOOTSTRAP_OWNER_EMAILS, true) && ($user['role'] ?? '') !== 'owner') {
+            $users = all_users();
+            foreach ($users as $index => $row) {
+                if ((int) $row['id'] === $id) {
+                    $users[$index]['role'] = 'owner';
+                }
+            }
+            save_users($users);
+        }
+    }
+
+    start_session($id);
+    audit('auth.sign_in', 'google', $email);
+    clear_state_cookie();
+    header('Location: /staff/');
+    exit;
 }
 
 if ($route === '/auth/login' && $method === 'POST') {
@@ -1042,6 +1297,8 @@ if ($route === '/me') {
         'member' => $me !== null,
         'role' => $me['role'] ?? null,
         'permissions' => $perms,
+        'googleLogin' => google_configured($settings),
+        'googleRedirect' => google_redirect_uri(),
     ]);
 }
 
@@ -1257,7 +1514,7 @@ if ($route === '/email/test' && $method === 'POST') {
     }
     $current = read_settings();
     if ($current['email.api_key'] === '') {
-        json_out(['error' => 'Add an email API key first.'], 400);
+        json_out(['error' => 'Add the email API key or app password first.'], 400);
     }
     if ($current['email.from_address'] === '') {
         json_out(['error' => 'Add a "from" address first.'], 400);
@@ -1266,8 +1523,9 @@ if ($route === '/email/test' && $method === 'POST') {
     audit('email.test', 'sent=' . ($sent['ok'] ? 'yes' : 'no'), $actor);
     if (!$sent['ok']) {
         $detail = (string) ($sent['detail'] ?? '');
-        // Google's explanation is already written for a person; Resend's is JSON.
-        $error = $current['email.provider'] === 'gmail' && $detail !== ''
+        // Google's and Brevo's explanations are already written for a person;
+        // Resend's is JSON.
+        $error = in_array($current['email.provider'], ['gmail', 'brevo'], true) && $detail !== ''
             ? $detail
             : 'The email service refused the message.';
         json_out(['error' => $error, 'detail' => $detail], 400);
