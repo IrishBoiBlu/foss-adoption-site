@@ -1252,4 +1252,291 @@ if ($route === '/audit' && $method === 'GET') {
     json_out(['entries' => array_slice(read_store('audit', []), 0, 100)]);
 }
 
+/* ------------------------------------------------------------- page editing */
+// Staff rewrite the published HTML files directly. Each page is plain HTML in
+// the site folder, so an edit here is what visitors get, with no extra database
+// and nothing to rebuild.
+
+const PAGE_HTML_LIMIT = 2_000_000;
+const MAX_PAGE_IMAGE_BYTES = 4 * 1024 * 1024;
+const PAGE_BACKUPS = 5;
+const PAGE_IMAGE_MAX_EDGE = 1400;
+
+function site_root(): string
+{
+    $real = realpath(dirname(__DIR__));
+    return $real !== false ? $real : dirname(__DIR__);
+}
+
+// Every folder that holds an index.html is a page. Pet profile pages are listed
+// too, but marked, because the shelter feed rebuilds them.
+function page_index(): array
+{
+    $root = str_replace('\\', '/', site_root());
+    $pages = [];
+    $iterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS)
+    );
+    foreach ($iterator as $file) {
+        if (!$file->isFile()) {
+            continue;
+        }
+        $rel = substr(str_replace('\\', '/', $file->getPathname()), strlen($root) + 1);
+        if ($rel === 'index.html') {
+            $path = '/';
+        } elseif (str_ends_with($rel, '/index.html')) {
+            $path = '/' . substr($rel, 0, -strlen('/index.html')) . '/';
+        } else {
+            continue;
+        }
+        if (str_starts_with($path, '/staff/')) {
+            continue;
+        }
+        $pages[$path] = [
+            'path' => $path,
+            'file' => $rel,
+            'auto' => (bool) preg_match('#^/adopt/(dogs|cats|other-pets)/[^/]+/$#', $path),
+        ];
+    }
+
+    foreach ($pages as $path => $row) {
+        $head = (string) @file_get_contents(site_root() . '/' . $row['file'], false, null, 0, 6000);
+        $title = '';
+        if (preg_match('#<title[^>]*>(.*?)</title>#is', $head, $m)) {
+            $title = trim(html_entity_decode(strip_tags($m[1])));
+        }
+        $label = $title !== '' ? trim(explode('|', $title)[0]) : ($path === '/' ? 'Home' : $path);
+        $pages[$path]['label'] = $label;
+        $pages[$path]['title'] = $title;
+    }
+
+    uasort($pages, function ($a, $b) {
+        if ($a['path'] === '/') {
+            return -1;
+        }
+        if ($b['path'] === '/') {
+            return 1;
+        }
+        if ($a['auto'] !== $b['auto']) {
+            return $a['auto'] ? 1 : -1;
+        }
+        return strcasecmp($a['label'], $b['label']);
+    });
+
+    return array_values($pages);
+}
+
+function find_page(string $path): ?array
+{
+    $clean = '/' . trim(rawurldecode($path), '/');
+    $clean = $clean === '/' ? '/' : rtrim($clean, '/') . '/';
+    foreach (page_index() as $page) {
+        if ($page['path'] === $clean) {
+            return $page;
+        }
+    }
+    return null;
+}
+
+function page_backup_dir(string $path): string
+{
+    $dir = data_dir() . '/page-backups/' . substr(sha1($path), 0, 16);
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0770, true);
+    }
+    return $dir;
+}
+
+function keep_page_backup(string $path, string $html): void
+{
+    $dir = page_backup_dir($path);
+    @file_put_contents($dir . '/' . time() . '-' . bin2hex(random_bytes(3)) . '.html', $html);
+    $files = glob($dir . '/*.html') ?: [];
+    sort($files);
+    while (count($files) > PAGE_BACKUPS) {
+        @unlink((string) array_shift($files));
+    }
+}
+
+function write_page(string $path, string $file, string $html): bool
+{
+    $target = site_root() . '/' . $file;
+    $tmp = $target . '.tmp-' . bin2hex(random_bytes(4));
+    if (@file_put_contents($tmp, $html) === false) {
+        return false;
+    }
+    @chmod($tmp, 0644);
+    if (!@rename($tmp, $target)) {
+        @unlink($tmp);
+        return false;
+    }
+    return true;
+}
+
+// What the editor sends back still carries a few hints it added to the page, and
+// the <base> tag used to make styles load while editing. None of that belongs in
+// the published file.
+function clean_page_html(string $html): string
+{
+    $html = preg_replace('#<base\b[^>]*data-foss-edit[^>]*>#i', '', $html) ?? $html;
+    $html = preg_replace('#<style\b[^>]*data-foss-edit[^>]*>.*?</style>#is', '', $html) ?? $html;
+    $html = preg_replace('#\sdata-foss-edit(?:="[^"]*")?#i', '', $html) ?? $html;
+    $html = preg_replace('#\scontenteditable(?:="[^"]*")?#i', '', $html) ?? $html;
+    $html = preg_replace('#\sspellcheck="(?:true|false)"(?=[^>]*>)#i', '', $html) ?? $html;
+    return $html;
+}
+
+function shrink_upload(string $file, string $type): void
+{
+    if ($type !== 'image/jpeg' || !function_exists('imagecreatefromjpeg')) {
+        return;
+    }
+    $info = @getimagesize($file);
+    if ($info === false || max((int) $info[0], (int) $info[1]) <= PAGE_IMAGE_MAX_EDGE) {
+        return;
+    }
+    $source = @imagecreatefromjpeg($file);
+    if ($source === false) {
+        return;
+    }
+    $width = imagesx($source);
+    $height = imagesy($source);
+    $scale = PAGE_IMAGE_MAX_EDGE / max($width, $height);
+    $new_w = max(1, (int) round($width * $scale));
+    $new_h = max(1, (int) round($height * $scale));
+    $canvas = imagecreatetruecolor($new_w, $new_h);
+    imagecopyresampled($canvas, $source, 0, 0, 0, 0, $new_w, $new_h, $width, $height);
+    imagejpeg($canvas, $file, 82);
+    imagedestroy($canvas);
+    imagedestroy($source);
+}
+
+if ($route === '/pages' && $method === 'GET') {
+    if (!$perms['editPages']) {
+        json_out(['error' => 'You do not have access to page editing.'], 403);
+    }
+    header('Cache-Control: no-store');
+    json_out(['pages' => page_index()]);
+}
+
+if ($route === '/page' && $method === 'GET') {
+    if (!$perms['editPages']) {
+        json_out(['error' => 'You do not have access to page editing.'], 403);
+    }
+    $page = find_page((string) ($_GET['path'] ?? ''));
+    if ($page === null) {
+        json_out(['error' => 'No such page.'], 404);
+    }
+    $html = @file_get_contents(site_root() . '/' . $page['file']);
+    if ($html === false) {
+        json_out(['error' => 'That page could not be read.'], 500);
+    }
+    $backups = glob(page_backup_dir($page['path']) . '/*.html') ?: [];
+    header('Cache-Control: no-store');
+    json_out([
+        'path' => $page['path'],
+        'label' => $page['label'],
+        'auto' => $page['auto'],
+        'html' => $html,
+        'canUndo' => $backups !== [],
+    ]);
+}
+
+if ($route === '/page' && $method === 'POST') {
+    if (!$perms['editPages']) {
+        json_out(['error' => 'You do not have access to page editing.'], 403);
+    }
+    $body = read_json_body() ?? [];
+    $page = find_page((string) ($body['path'] ?? ''));
+    if ($page === null) {
+        json_out(['error' => 'No such page.'], 404);
+    }
+    $html = clean_page_html((string) ($body['html'] ?? ''));
+    if (strlen($html) < 200 || !str_contains($html, '</html>')) {
+        json_out(['error' => 'That page came back empty, so nothing was saved.'], 400);
+    }
+    if (strlen($html) > PAGE_HTML_LIMIT) {
+        json_out(['error' => 'That page is too big to save.'], 413);
+    }
+    if (stripos($html, '<?php') !== false) {
+        json_out(['error' => 'That page contains code, so nothing was saved.'], 400);
+    }
+    $before = @file_get_contents(site_root() . '/' . $page['file']);
+    if ($before === false) {
+        json_out(['error' => 'That page could not be read.'], 500);
+    }
+    if ($before === $html) {
+        json_out(['ok' => true, 'changed' => false, 'canUndo' => glob(page_backup_dir($page['path']) . '/*.html') !== []]);
+    }
+    keep_page_backup($page['path'], $before);
+    if (!write_page($page['path'], $page['file'], $html)) {
+        json_out(['error' => 'The page could not be written. Check that the site files are writable.'], 500);
+    }
+    audit('page.save', $page['path'], $actor);
+    json_out(['ok' => true, 'changed' => true, 'canUndo' => true]);
+}
+
+if ($route === '/page/undo' && $method === 'POST') {
+    if (!$perms['editPages']) {
+        json_out(['error' => 'You do not have access to page editing.'], 403);
+    }
+    $body = read_json_body() ?? [];
+    $page = find_page((string) ($body['path'] ?? ''));
+    if ($page === null) {
+        json_out(['error' => 'No such page.'], 404);
+    }
+    $files = glob(page_backup_dir($page['path']) . '/*.html') ?: [];
+    sort($files);
+    $latest = array_pop($files);
+    if ($latest === null) {
+        json_out(['error' => 'There is no earlier version of this page.'], 404);
+    }
+    $html = @file_get_contents($latest);
+    if ($html === false || !write_page($page['path'], $page['file'], $html)) {
+        json_out(['error' => 'The earlier version could not be restored.'], 500);
+    }
+    @unlink($latest);
+    audit('page.undo', $page['path'], $actor);
+    json_out(['ok' => true, 'html' => $html, 'canUndo' => $files !== []]);
+}
+
+if ($route === '/page/image' && $method === 'POST') {
+    if (!$perms['editPages']) {
+        json_out(['error' => 'You do not have access to page editing.'], 403);
+    }
+    $file = $_FILES['image'] ?? null;
+    if ($file === null || ($file['error'] ?? UPLOAD_ERR_NO_FILE) !== UPLOAD_ERR_OK) {
+        json_out(['error' => 'Choose a photo first.'], 400);
+    }
+    if ((int) $file['size'] > MAX_PAGE_IMAGE_BYTES) {
+        json_out(['error' => 'That photo is over 4 MB. Try a smaller one.'], 400);
+    }
+    $info = @getimagesize($file['tmp_name']);
+    $allowed = [
+        IMAGETYPE_JPEG => ['image/jpeg', 'jpg'],
+        IMAGETYPE_PNG => ['image/png', 'png'],
+        IMAGETYPE_GIF => ['image/gif', 'gif'],
+        IMAGETYPE_WEBP => ['image/webp', 'webp'],
+    ];
+    if ($info === false || !isset($allowed[$info[2]])) {
+        json_out(['error' => 'Use a JPG, PNG, GIF or WebP photo.'], 400);
+    }
+    [$type, $ext] = $allowed[$info[2]];
+    $dir = site_root() . '/assets/uploads';
+    if (!is_dir($dir)) {
+        @mkdir($dir, 0755, true);
+    }
+    $name = 'photo-' . date('Ymd') . '-' . bin2hex(random_bytes(4)) . '.' . $ext;
+    $target = $dir . '/' . $name;
+    if (!@move_uploaded_file($file['tmp_name'], $target)) {
+        if (!@copy($file['tmp_name'], $target)) {
+            json_out(['error' => 'The photo could not be saved. Check that the site folder is writable.'], 500);
+        }
+    }
+    @chmod($target, 0644);
+    shrink_upload($target, $type);
+    audit('page.image', '/assets/uploads/' . $name . ' ' . $type, $actor);
+    json_out(['ok' => true, 'url' => '/assets/uploads/' . $name, 'bytes' => (int) @filesize($target)]);
+}
+
 json_out(['error' => 'Not found.'], 404);

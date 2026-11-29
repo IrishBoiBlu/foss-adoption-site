@@ -85,6 +85,28 @@
   }
   #toast.show { opacity: 1; }
   .hidden { display: none !important; }
+
+  /* Pages editor */
+  .page-list { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 6px; }
+  .page-list li.group { font: 600 11px/1.4 ui-sans-serif, system-ui; letter-spacing: .08em;
+    text-transform: uppercase; color: var(--ink-soft); margin: 16px 0 2px; }
+  .page-list li.group:first-child { margin-top: 0; }
+  .page-list button { all: unset; box-sizing: border-box; cursor: pointer; display: flex;
+    align-items: baseline; justify-content: space-between; gap: 12px; width: 100%;
+    padding: 10px 13px; border: 1px solid var(--line); border-radius: 8px;
+    background: #fff; font-size: 14px; }
+  .page-list button:hover, .page-list button:focus-visible { border-color: var(--brand); background: var(--brand-soft); }
+  .page-list button small { color: var(--ink-soft); font-size: 12px; font-family: ui-monospace, monospace; }
+  .editor-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+  .editor-bar strong { margin-right: auto; font-family: Georgia, serif; font-size: 17px; }
+  .photo-bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+    background: var(--brand-soft); border: 1px solid #cfe0d7; border-radius: 10px;
+    padding: 10px 12px; margin: 0 0 10px; font-size: 13.5px; }
+  .photo-bar input[type=text] { width: 230px; padding: 6px 9px; }
+  .photo-bar label { margin: 0; font-size: 12px; color: var(--ink-soft); }
+  #editor-frame { width: 100%; height: 66vh; border: 1px solid var(--line);
+    border-radius: 10px; background: #fff; display: block; }
+  main.editing { max-width: 1320px; }
   @media (max-width: 760px) {
     .shell { grid-template-columns: 1fr; }
     nav.side { flex-direction: row; overflow-x: auto; padding: 12px; }
@@ -161,7 +183,7 @@
     <div class="brand">Stokes Shelter<small>Staff area</small></div>
     <button data-page="site">Site &amp; header</button>
     <button data-page="logo">Logo</button>
-    <button data-page="pages" data-pages>Pages studio</button>
+    <button data-page="pages" data-pages>Edit pages</button>
     <button data-page="staff" data-manage>Staff &amp; access</button>
     <button data-page="email" data-settings>Email</button>
     <button data-page="cloudflare" data-settings>Cloudflare security</button>
@@ -222,26 +244,37 @@
     </section>
 
     <section data-panel="pages" class="hidden">
-      <div class="card">
-        <h2>Pages studio</h2>
-        <p class="hint">Pick a page, change its heading or intro, then save. The public site shows the change within a minute. Leave a box empty to keep the wording the page already has.</p>
-        <label for="page-pick">Page</label>
-        <select id="page-pick"></select>
-        <label for="page-heading">Heading</label>
-        <input type="text" id="page-heading">
-        <label for="page-intro">Intro paragraph</label>
-        <textarea id="page-intro" rows="4"></textarea>
-        <div class="actions">
-          <button class="primary" type="button" id="page-save">Save page</button>
-          <span class="status" data-status="pages"></span>
+      <div class="card" id="page-list-card">
+        <h2>Edit any page</h2>
+        <p class="hint">Open a page, click the words to change them, click a photo to swap it. Nothing changes on the public site until you press save, and the last five versions of a page can be restored.</p>
+        <ul class="page-list" id="page-list"></ul>
+        <p class="hint" id="page-list-status" style="margin:14px 0 0">Loading pages…</p>
+      </div>
+
+      <div class="card hidden" id="page-editor">
+        <div class="editor-bar">
+          <button class="ghost" type="button" id="editor-back">All pages</button>
+          <strong id="editor-title"></strong>
+          <span class="status" data-status="editor" id="editor-status"></span>
+          <button class="ghost" type="button" id="editor-undo">Undo last save</button>
+          <button class="primary" type="button" id="editor-save">Save page</button>
         </div>
+        <p class="hint" id="editor-note"></p>
+        <div class="photo-bar hidden" id="photo-bar">
+          <span id="photo-label">Photo selected</span>
+          <input type="file" id="photo-file" accept="image/jpeg,image/png,image/webp,image/gif">
+          <label for="photo-alt">Description</label>
+          <input type="text" id="photo-alt" placeholder="What is in the photo">
+          <button class="ghost" type="button" id="photo-remove">Remove photo</button>
+        </div>
+        <iframe id="editor-frame" title="Page being edited"></iframe>
       </div>
     </section>
 
     <section data-panel="staff" class="hidden">
       <div class="card">
         <h2>Staff &amp; access</h2>
-        <p class="hint">Add someone by their email address; they choose their own password on their first sign-in. Editors can edit pages in the Pages studio and change the site name, tagline, logo, button and announcement. Admins can also change email, Cloudflare and staff.</p>
+        <p class="hint">Add someone by their email address; they choose their own password on their first sign-in. Editors can edit any page and change the site name, tagline, logo, button and announcement. Admins can also change email, Cloudflare and staff.</p>
         <form id="staff-form">
           <div class="row">
             <div>
@@ -392,7 +425,7 @@ async function boot() {
   $$('nav.side button[data-pages]').forEach((b) => b.classList.toggle('hidden', !state.permissions.editPages));
   show('app');
   await loadSettings();
-  setupPagesStudio();
+  loadPageList();
   await loadStaff();
   go(location.hash.replace('#', '') || 'site');
 }
@@ -571,7 +604,7 @@ function go(page) {
   $$('section[data-panel]').forEach((s) => s.classList.add('hidden'));
   panel.classList.remove('hidden');
   $$('nav.side button').forEach((b) => b.toggleAttribute('aria-current', b.dataset.page === page));
-  const titles = { site: 'Site & header', logo: 'Logo', pages: 'Pages studio', staff: 'Staff & access', email: 'Email connection', cloudflare: 'Cloudflare security', account: 'My account' };
+  const titles = { site: 'Site & header', logo: 'Logo', pages: 'Edit pages', staff: 'Staff & access', email: 'Email connection', cloudflare: 'Cloudflare security', account: 'My account' };
   $('#page-title').textContent = titles[page] || 'Staff area';
   history.replaceState(null, '', '#' + page);
 }
@@ -647,62 +680,275 @@ $('#email-test').addEventListener('click', async () => {
   }
 });
 
-/* ------------------------------------------------------------ pages studio */
+/* ------------------------------------------------------------ page editing */
 
-const PAGES = [
-  ['home', 'Home'],
-  ['about', 'About us'],
-  ['adopt', 'Adoptable pets'],
-  ['board', 'Become a board member'],
-  ['contact', 'Contact us'],
-  ['faces', 'F.A.C.E.S of FOSS'],
-  ['give', 'Give'],
-  ['impact-2025', 'Our impact in 2025'],
-  ['newsletter', 'Newsletter'],
-  ['reading-buddies', 'Reading buddies'],
-  ['recognitions', 'Recognitions and certifications'],
-  ['sponsors', 'Sponsors'],
-  ['volunteer', 'Volunteer'],
-];
+const editor = { path: null, label: '', auto: false, doc: null, dirty: false, photo: null };
 
-function fillPageFields() {
-  const slug = $('#page-pick').value;
-  $('#page-heading').value = state.settings[`page.${slug}.heading`] || '';
-  $('#page-intro').value = state.settings[`page.${slug}.intro`] || '';
-}
+const EDITABLE = 'h1,h2,h3,h4,h5,h6,p,li,blockquote,figcaption,dt,dd,td,th';
+const FRAME_CSS =
+  '[contenteditable]{outline:0} [contenteditable]:hover{background:rgba(47,93,80,.07);border-radius:2px}' +
+  '[contenteditable]:focus{background:#fffbe9;box-shadow:0 0 0 2px #2f5d50;border-radius:2px}' +
+  'img{cursor:pointer} main img:hover, main picture:hover img{outline:3px solid rgba(47,93,80,.55)}' +
+  '[data-foss-edit="pick"]{outline:3px solid #2f5d50 !important}' +
+  'a{cursor:text}';
 
-function setupPagesStudio() {
+async function loadPageList(force) {
   if (!state.permissions.editPages) return;
-  const picker = $('#page-pick');
-  if (!picker.options.length) {
-    for (const [slug, label] of PAGES) picker.append(new Option(label, slug));
-    picker.addEventListener('change', () => {
-      setStatus('pages', '');
-      fillPageFields();
-    });
+  const list = $('#page-list');
+  if (!force && list.dataset.ready === '1') return;
+  list.innerHTML = '';
+  $('#page-list-status').textContent = 'Loading pages…';
+  try {
+    const data = await api('/api/pages');
+    let group = '';
+    for (const page of data.pages) {
+      const name = page.auto ? 'Pet profile pages' : 'Pages';
+      if (name !== group) {
+        group = name;
+        const head = document.createElement('li');
+        head.className = 'group';
+        head.textContent = name;
+        list.append(head);
+      }
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.innerHTML = '<span></span><small></small>';
+      button.querySelector('span').textContent = page.label || page.path;
+      button.querySelector('small').textContent = page.path;
+      button.addEventListener('click', () => openPage(page.path));
+      item.append(button);
+      list.append(item);
+    }
+    list.dataset.ready = '1';
+    $('#page-list-status').textContent = data.pages.length + ' pages. Changes are live as soon as you save.';
+  } catch (err) {
+    $('#page-list-status').textContent = err.message;
   }
-  fillPageFields();
 }
 
-$('#page-save').addEventListener('click', async () => {
-  const slug = $('#page-pick').value;
-  const body = {};
-  body[`page.${slug}.heading`] = $('#page-heading').value.trim();
-  body[`page.${slug}.intro`] = $('#page-intro').value.trim();
-  setStatus('pages', 'Saving…');
+function frameHtml(html) {
+  // The page's own scripts are paused, not deleted: they must not run inside the
+  // editor (they would rewrite the page while it is being edited), but the saved
+  // file still needs them. A fake type keeps the browser from running them.
+  const clean = html.replace(/<script\b(?![^>]*data-foss-script)([^>]*)>/gi,
+    '<script type="application/x-foss-paused" data-foss-script="1"$1>');
+  const inject =
+    '<base href="/" data-foss-edit="1"><style data-foss-edit="1">' + FRAME_CSS + '</style>';
+  return /<head[^>]*>/i.test(clean)
+    ? clean.replace(/<head[^>]*>/i, (tag) => tag + inject)
+    : inject + clean;
+}
+
+async function openPage(path) {
+  if (editor.dirty && !confirm('You have unsaved changes on this page. Leave it?')) return;
+  setStatus('editor', 'Opening…');
   try {
-    await api('/api/settings', {
-      method: 'PUT',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    await loadSettings();
-    fillPageFields();
-    setStatus('pages', 'Saved', 'ok');
-    toast('Page saved');
+    const data = await api('/api/page?path=' + encodeURIComponent(path));
+    editor.path = data.path;
+    editor.label = data.label;
+    editor.auto = data.auto;
+    editor.dirty = false;
+    editor.photo = null;
+    $('#page-list-card').classList.add('hidden');
+    $('#page-editor').classList.remove('hidden');
+    $('main').classList.add('editing');
+    $('#editor-title').textContent = data.label || data.path;
+    $('#editor-note').textContent = data.auto
+      ? 'This pet page is rebuilt from the shelter pet list, so edits here can be replaced when the list updates.'
+      : 'Click any words to edit them. Click a photo to replace it or change its description.';
+    $('#editor-undo').disabled = !data.canUndo;
+    hidePhotoBar();
+    const frame = $('#editor-frame');
+    frame.onload = wireEditor;
+    frame.removeAttribute('src');
+    frame.srcdoc = frameHtml(data.html);
+    setStatus('editor', '');
   } catch (err) {
-    setStatus('pages', err.message, 'err');
+    setStatus('editor', err.message, 'err');
   }
+}
+
+function closeEditor() {
+  if (editor.dirty && !confirm('You have unsaved changes on this page. Leave it?')) return;
+  editor.dirty = false;
+  editor.doc = null;
+  editor.photo = null;
+  $('#editor-frame').removeAttribute('srcdoc');
+  $('#page-editor').classList.add('hidden');
+  $('#page-list-card').classList.remove('hidden');
+  $('main').classList.remove('editing');
+}
+
+function markDirty() {
+  editor.dirty = true;
+  setStatus('editor', 'Unsaved changes');
+}
+
+function wireEditor() {
+  const frame = $('#editor-frame');
+  const doc = frame.contentDocument;
+  if (!doc || !doc.body) return;
+  editor.doc = doc;
+  const scope = doc.querySelector('main') || doc.body;
+  const blocks = [...scope.querySelectorAll(EDITABLE)].filter(
+    (el) => !el.querySelector(EDITABLE)
+  );
+  for (const el of blocks) {
+    el.setAttribute('contenteditable', 'true');
+    el.setAttribute('spellcheck', 'true');
+    el.addEventListener('input', markDirty);
+    el.addEventListener('paste', (event) => {
+      event.preventDefault();
+      const text = (event.clipboardData || doc.defaultView.clipboardData).getData('text/plain');
+      doc.execCommand('insertText', false, text);
+    });
+    el.addEventListener('keydown', editorKeys);
+  }
+  for (const img of scope.querySelectorAll('img')) {
+    img.addEventListener('click', (event) => {
+      event.preventDefault();
+      selectPhoto(img);
+    });
+  }
+  doc.addEventListener('click', (event) => {
+    const link = event.target.closest && event.target.closest('a');
+    if (link) event.preventDefault();
+  }, true);
+  doc.addEventListener('keydown', editorKeys);
+  doc.addEventListener('input', markDirty);
+}
+
+function editorKeys(event) {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+    event.preventDefault();
+    savePage();
+  }
+}
+
+function selectPhoto(img) {
+  for (const other of editor.doc.querySelectorAll('[data-foss-edit="pick"]')) {
+    other.removeAttribute('data-foss-edit');
+  }
+  editor.photo = img;
+  img.setAttribute('data-foss-edit', 'pick');
+  $('#photo-bar').classList.remove('hidden');
+  $('#photo-file').value = '';
+  $('#photo-alt').value = img.getAttribute('alt') || '';
+  setStatus('editor', 'Photo selected — pick a new file to replace it');
+}
+
+function hidePhotoBar() {
+  $('#photo-bar').classList.add('hidden');
+  $('#photo-label').textContent = 'Photo selected';
+  if (editor.doc) {
+    for (const other of editor.doc.querySelectorAll('[data-foss-edit="pick"]')) {
+      other.removeAttribute('data-foss-edit');
+    }
+  }
+  editor.photo = null;
+}
+
+function serializeDoc(doc) {
+  for (const el of doc.querySelectorAll('script[data-foss-script]')) {
+    el.removeAttribute('type');
+    el.removeAttribute('data-foss-script');
+  }
+  for (const el of doc.querySelectorAll('[data-foss-edit]')) {
+    if (el.tagName === 'STYLE' || el.tagName === 'BASE') el.remove();
+    else el.removeAttribute('data-foss-edit');
+  }
+  for (const el of doc.querySelectorAll('[contenteditable]')) {
+    el.removeAttribute('contenteditable');
+    el.removeAttribute('spellcheck');
+  }
+  return '<!DOCTYPE html>' + doc.documentElement.outerHTML;
+}
+
+async function savePage() {
+  if (!editor.path || !editor.doc) return;
+  setStatus('editor', 'Saving…');
+  try {
+    const res = await api('/api/page', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: editor.path, html: serializeDoc(editor.doc) }),
+    });
+    editor.dirty = false;
+    $('#editor-undo').disabled = !res.canUndo;
+    setStatus('editor', res.changed ? 'Saved — live now' : 'Nothing changed', 'ok');
+    toast(res.changed ? 'Page saved' : 'Nothing to save');
+  } catch (err) {
+    setStatus('editor', err.message, 'err');
+  }
+}
+
+async function undoPage() {
+  if (!editor.path) return;
+  if (!confirm('Put back the version from before your last save?')) return;
+  setStatus('editor', 'Restoring…');
+  try {
+    const res = await api('/api/page/undo', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ path: editor.path }),
+    });
+    editor.dirty = false;
+    editor.photo = null;
+    hidePhotoBar();
+    const frame = $('#editor-frame');
+    frame.onload = wireEditor;
+    frame.srcdoc = frameHtml(res.html);
+    $('#editor-undo').disabled = !res.canUndo;
+    setStatus('editor', 'Earlier version restored', 'ok');
+    toast('Earlier version restored');
+  } catch (err) {
+    setStatus('editor', err.message, 'err');
+  }
+}
+
+$('#editor-back').addEventListener('click', closeEditor);
+$('#editor-save').addEventListener('click', savePage);
+$('#editor-undo').addEventListener('click', undoPage);
+
+$('#photo-file').addEventListener('change', async (event) => {
+  const file = event.target.files && event.target.files[0];
+  if (!file || !editor.photo) return;
+  const data = new FormData();
+  data.append('image', file);
+  $('#photo-label').textContent = 'Uploading…';
+  try {
+    const res = await api('/api/page/image', { method: 'POST', body: data });
+    editor.photo.removeAttribute('srcset');
+    editor.photo.removeAttribute('sizes');
+    editor.photo.setAttribute('src', res.url);
+    $('#photo-label').textContent = 'Photo selected';
+    markDirty();
+    toast('Photo added — save the page to publish it');
+  } catch (err) {
+    $('#photo-label').textContent = 'Photo selected';
+    setStatus('editor', err.message, 'err');
+  }
+});
+
+$('#photo-alt').addEventListener('input', (event) => {
+  if (!editor.photo) return;
+  editor.photo.setAttribute('alt', event.target.value);
+  markDirty();
+});
+
+$('#photo-remove').addEventListener('click', () => {
+  if (!editor.photo) return;
+  const picture = editor.photo.closest('picture');
+  (picture || editor.photo).remove();
+  hidePhotoBar();
+  markDirty();
+});
+
+window.addEventListener('beforeunload', (event) => {
+  if (!editor.dirty) return;
+  event.preventDefault();
+  event.returnValue = '';
 });
 
 $('#cf-check').addEventListener('click', async () => {

@@ -10,6 +10,10 @@ SITE=/tmp/stafftest
 rm -rf "$SITE"; mkdir -p "$SITE"
 cp -r "$ROOT/staff-web" "$SITE/staff"
 rm -rf "$SITE/staff/data"
+# A couple of published pages so page editing has something real to edit.
+cp "$ROOT/files/foss-clone/index.html" "$SITE/index.html"
+mkdir -p "$SITE/about"
+cp "$ROOT/files/foss-clone/about/index.html" "$SITE/about/index.html"
 
 cat > "$SITE/router.php" <<'PHP'
 <?php
@@ -56,6 +60,25 @@ p "logo upload" -X POST -H "$O" -F "logo=@$ROOT/staff-web/logo-default.png" "${J
 p "logo read" "${J[@]}" "$B/logo"
 p "invite cancel" -X DELETE -H "$O" "$B/invites/new.person%40example.com" "${J[@]}"
 p "audit (owner)" "${J[@]}" "$B/audit"
+p "pages list" "${J[@]}" "$B/pages"
+p "page read" "${J[@]}" "$B/page?path=/about/"
+python3 - "$SITE" <<'PY2'
+import json, pathlib, re, sys
+site = pathlib.Path(sys.argv[1])
+html = (site / "about/index.html").read_text()
+edited = html.replace("</p>", " Cooked with love.</p>", 1)
+(site / "edited.json").write_text(json.dumps({"path": "/about/", "html": '<!DOCTYPE html>' + edited[edited.index('<html'):] if "<html" in edited else edited}))
+PY2
+p "page save" -X POST -H "$O" -H 'content-type: application/json' --data-binary "@$SITE/edited.json" "${J[@]}" "$B/page"
+echo -n "saved file contains edit: "; grep -c "Cooked with love" "$SITE/about/index.html"
+echo -n "backup written: "; ls "$SITE/staff/data/page-backups"/*/*.html 2>/dev/null | wc -l
+echo -n "editor leftovers removed: "; grep -c "contenteditable\|data-foss-edit" "$SITE/about/index.html"
+p "page undo" -X POST -H "$O" -H 'content-type: application/json' -d '{"path":"/about/"}' "${J[@]}" "$B/page/undo"
+echo -n "edit gone after undo: "; grep -c "Cooked with love" "$SITE/about/index.html"
+p "page image upload" -X POST -H "$O" -F "image=@$ROOT/staff-web/logo-default.png" "${J[@]}" "$B/page/image"
+echo -n "upload dir: "; ls "$SITE/assets/uploads" 2>/dev/null | wc -l
+p "page save cross-site" -X POST -H 'Origin: https://evil.example' -H 'content-type: application/json' -d '{"path":"/about/","html":"x"}' "${J[@]}" "$B/page"
+p "page path escape" -X POST -H "$O" -H 'content-type: application/json' -d '{"path":"../../etc/","html":"<html>x</html>"}' "${J[@]}" "$B/page"
 p "cross-site refused" -X POST -H 'Origin: https://evil.example' -H 'content-type: application/json' -d '{"email":"x@y.z"}' "${J[@]}" "$B/auth/login"
 p "logout" -X POST -H "$O" "${J[@]}" "$B/auth/logout"
 p "me after logout" "${J[@]}" "$B/me"
