@@ -22,6 +22,14 @@ const BOOTSTRAP_OWNER_EMAILS = ['dannyrcollinsjr@gmail.com', 'irishboiblu@gmail.
 
 const ROLES = ['owner', 'admin', 'editor'];
 
+// Sending mail: either Google (Gmail or Google Workspace) over SMTP with an app
+// password, or Resend's HTTP API.
+const EMAIL_PROVIDERS = ['gmail', 'resend'];
+const GMAIL_SMTP_HOST = 'smtp.gmail.com';
+const GMAIL_SMTP_PORT = 587;
+
+require_once __DIR__ . '/smtp.php';
+
 const PAGES = [
     ['home', 'Home'],
     ['about', 'About us'],
@@ -537,6 +545,27 @@ function http_get_json(string $url, array $headers): array
 function send_mail(array $settings, string $to, string $subject, string $text): array
 {
     $from_name = $settings['email.from_name'] !== '' ? $settings['email.from_name'] : 'Friends of the Stokes Shelter';
+    $provider = $settings['email.provider'] ?? 'resend';
+
+    if ($provider === 'gmail') {
+        $sent = smtp_send([
+            'host' => GMAIL_SMTP_HOST,
+            'port' => GMAIL_SMTP_PORT,
+            'tls' => true,
+            'user' => $settings['email.from_address'],
+            'pass' => $settings['email.api_key'],
+            'from_name' => $from_name,
+            'from_address' => $settings['email.from_address'],
+            'reply_to' => $settings['email.reply_to'],
+            'to' => $to,
+            'subject' => $subject,
+            'text' => $text,
+        ]);
+        if ($sent['ok']) {
+            return ['ok' => true];
+        }
+        return ['ok' => false, 'detail' => gmail_error_text($sent)];
+    }
     $payload = [
         'from' => $from_name . ' <' . $settings['email.from_address'] . '>',
         'to' => [$to],
@@ -555,6 +584,29 @@ function send_mail(array $settings, string $to, string $subject, string $text): 
         return ['ok' => false, 'detail' => substr($body, 0, 300)];
     }
     return ['ok' => true];
+}
+
+// Google's replies are precise but cryptic; say what the fix is instead.
+function gmail_error_text(array $sent): string
+{
+    $stage = $sent['stage'] ?? '';
+    $server = (string) ($sent['detail'] ?? '');
+    if ($stage === 'connect' || $stage === 'tls') {
+        return trim(
+            ($server !== '' ? $server . ' ' : '') .
+            'The host may be blocking outgoing mail on port 587. Resend works over ordinary web traffic if Google keeps failing.'
+        );
+    }
+    if ($stage === 'auth') {
+        return 'Google refused the sign-in. Check the app password (16 letters, no spaces) and that 2-step verification is on for that account. Google said: ' . $server;
+    }
+    if ($stage === 'sender') {
+        return 'Google will not send as that from-address. Use the Gmail or Workspace address itself. Google said: ' . $server;
+    }
+    if ($stage === 'recipient') {
+        return 'Google would not accept that recipient address. Google said: ' . $server;
+    }
+    return $server !== '' ? 'Google said: ' . $server : 'The message could not be handed to Google.';
 }
 
 function code_hash(string $email, string $purpose, string $code): string
@@ -1033,8 +1085,15 @@ if ($route === '/settings' && $method === 'PUT') {
         $current[$key] = $value;
         $changed[] = $key;
     }
-    if (in_array('email.api_key', $changed, true) || in_array('email.from_address', $changed, true)) {
+    if (
+        in_array('email.api_key', $changed, true)
+        || in_array('email.from_address', $changed, true)
+        || in_array('email.provider', $changed, true)
+    ) {
         $current['email.verified'] = 'false';
+    }
+    if (!in_array($current['email.provider'], EMAIL_PROVIDERS, true)) {
+        $current['email.provider'] = 'resend';
     }
     write_store('settings', $current);
     if ($changed !== []) {
@@ -1206,7 +1265,12 @@ if ($route === '/email/test' && $method === 'POST') {
     $sent = send_mail($current, $actor, 'Test message from your shelter site', 'This is a test. If you can read this, the site can send email.');
     audit('email.test', 'sent=' . ($sent['ok'] ? 'yes' : 'no'), $actor);
     if (!$sent['ok']) {
-        json_out(['error' => 'The email service refused the message.', 'detail' => $sent['detail'] ?? ''], 400);
+        $detail = (string) ($sent['detail'] ?? '');
+        // Google's explanation is already written for a person; Resend's is JSON.
+        $error = $current['email.provider'] === 'gmail' && $detail !== ''
+            ? $detail
+            : 'The email service refused the message.';
+        json_out(['error' => $error, 'detail' => $detail], 400);
     }
     $current['email.verified'] = 'true';
     write_store('settings', $current);

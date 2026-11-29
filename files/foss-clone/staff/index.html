@@ -306,11 +306,14 @@
     <section data-panel="email" class="hidden">
       <form class="card" id="email-form">
         <h2>Email connection</h2>
-        <p class="hint">Connect a sending service so the site can email staff and supporters. This uses Resend — create an API key at resend.com, then paste it here.</p>
+        <p class="hint" id="email-provider-hint"></p>
         <div class="row">
           <div>
             <label for="email.provider">Service</label>
-            <select id="email.provider" name="email.provider"><option value="resend">Resend</option></select>
+            <select id="email.provider" name="email.provider">
+              <option value="gmail">Gmail or Google Workspace</option>
+              <option value="resend">Resend</option>
+            </select>
           </div>
           <div>
             <label for="email.from_name">From name</label>
@@ -327,8 +330,8 @@
             <input type="email" id="email.reply_to" name="email.reply_to">
           </div>
         </div>
-        <label for="email.api_key">API key</label>
-        <input type="password" id="email.api_key" name="email.api_key" placeholder="re_…" autocomplete="off">
+        <label for="email.api_key" id="email-key-label">App password</label>
+        <input type="password" id="email.api_key" name="email.api_key" placeholder="abcd efgh ijkl mnop" autocomplete="off">
         <p class="hint" id="email-key-hint" style="margin-top:6px"></p>
         <div class="actions">
           <button class="primary" type="submit">Save email settings</button>
@@ -622,7 +625,8 @@ async function loadSettings() {
       else input.value = value ?? '';
     }
   }
-  $('#email-key-hint').textContent = data.settings['email.api_key__set'] ? 'A key is saved. Leave blank to keep it.' : 'No key saved yet.';
+  applyEmailProvider();
+  $('#email-key-hint').textContent = data.settings['email.api_key__set'] ? 'A secret is saved. Leave blank to keep it.' : 'Nothing saved yet.';
   $('#cf-key-hint').textContent = data.settings['cloudflare.api_token__set'] ? 'A token is saved. Leave blank to keep it.' : 'No token saved yet.';
 }
 
@@ -648,6 +652,28 @@ async function save(form, name, extra = {}) {
     setStatus(name, err.message, 'err');
   }
 }
+
+function applyEmailProvider() {
+  // These ids contain dots, which querySelector reads as classes.
+  const select = document.getElementById('email.provider');
+  const provider = select ? select.value : 'resend';
+  const label = document.getElementById('email-key-label');
+  const key = document.getElementById('email.api_key');
+  if (!label || !key) return;
+  if (provider === 'gmail') {
+    $('#email-provider-hint').textContent =
+      'Sends through a Google account or Google Workspace mailbox. In that account turn on 2-step verification, then create an app password (Google Account, Security, App passwords) and paste it here. The from-address must be that same address.';
+    label.textContent = 'App password';
+    key.placeholder = 'abcd efgh ijkl mnop';
+  } else {
+    $('#email-provider-hint').textContent =
+      'Sends through Resend. Create an API key at resend.com and paste it here; the from-address must use a domain you have verified there.';
+    label.textContent = 'API key';
+    key.placeholder = 're_…';
+  }
+}
+
+document.getElementById('email.provider').addEventListener('change', applyEmailProvider);
 
 $('#site-form').addEventListener('submit', (e) => { e.preventDefault(); save('#site-form', 'site'); });
 $('#email-form').addEventListener('submit', (e) => { e.preventDefault(); save('#email-form', 'email'); });
