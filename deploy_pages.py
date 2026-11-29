@@ -88,7 +88,8 @@ def optimise_images():
                 continue
             try:
                 with Image.open(path) as im:
-                    if stem.lower().startswith("header-logo"):
+                    is_logo = stem.lower().startswith("header-logo")
+                    if is_logo:
                         im.thumbnail((LOGO_MAX_WIDTH, LOGO_MAX_WIDTH * 3), Image.LANCZOS)
                     else:
                         im.thumbnail((IMG_MAX_EDGE, IMG_MAX_EDGE), Image.LANCZOS)
@@ -100,8 +101,12 @@ def optimise_images():
                         keep_alpha = alpha.getextrema()[0] < 255
                     if keep_alpha:
                         # A logo or cut-out graphic keeps its transparency and
-                        # only loses pixels, not its background.
-                        target = os.path.join(root, stem + ".png")
+                        # only loses pixels, not its background. The wordmark
+                        # gets a new name as well: browsers and the host's cache
+                        # keep the old file for a week, and the old one was 10x
+                        # the size.
+                        suffix = "-small" if is_logo else ""
+                        target = os.path.join(root, stem + suffix + ".png")
                         im.convert("RGBA").save(target, "PNG", optimize=True)
                     else:
                         target = os.path.join(root, stem + ".jpg")
