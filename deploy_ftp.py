@@ -9,7 +9,8 @@ No passwords live in this file. Everything comes from the environment:
 
 Optional:
     FTP_PORT=21
-    FTP_REMOTE_DIR=public_html/foss  folder the subdomain serves from
+    FTP_REMOTE_DIR=foss              folder the subdomain serves from (relative to
+                                     the login folder, which is already public_html)
     FTP_TLS=1                       1 = FTPS, 0 = plain FTP
     FTP_SOURCE=.deploy-hostinger
     FTP_STATE_FILE=.ftp-state.json   what was uploaded last time
@@ -31,7 +32,7 @@ import time
 
 SOURCE = os.environ.get("FTP_SOURCE", ".deploy-hostinger")
 STATE_FILE = os.environ.get("FTP_STATE_FILE", ".ftp-state.json")
-REMOTE_DIR = (os.environ.get("FTP_REMOTE_DIR") or "public_html/foss").strip().strip("/")
+REMOTE_DIR = (os.environ.get("FTP_REMOTE_DIR") or "foss").strip().strip("/")
 TLS = (os.environ.get("FTP_TLS", "1").strip().lower() not in ("0", "false", "no"))
 
 # GitHub Pages leftovers and webserver noise.
@@ -85,12 +86,13 @@ def local_files():
 
 
 def load_state():
+    """Return (the folder last written to, {relative path: sha1})."""
     try:
         with open(STATE_FILE, encoding="utf-8") as fh:
             data = json.load(fh)
     except (OSError, ValueError):
-        return {}
-    return data.get("files") or {}
+        return "", {}
+    return data.get("root") or "", data.get("files") or {}
 
 
 def save_state(root, files):
@@ -142,6 +144,19 @@ def goto(ftp, root, rel_dir=""):
     ftp.cwd(root)
     if rel_dir:
         ensure_remote_dir(ftp, rel_dir)
+
+
+def purge(ftp, root, state):
+    """Delete files this script uploaded to a folder it no longer writes to."""
+    removed = 0
+    for rel in sorted(state):
+        try:
+            goto(ftp, root, posixpath.dirname(rel))
+            ftp.delete(posixpath.basename(rel))
+            removed += 1
+        except ftplib.error_perm:
+            pass
+    return removed
 
 
 def upload(ftp, root, files, state):
@@ -228,7 +243,7 @@ def main():
 
     dry_run = "--dry-run" in args
     files = local_files()
-    state = load_state()
+    state_root, state = load_state()
     total = sum(size for _p, _d, size in files.values())
     pending = [rel for rel, (_p, digest, _s) in files.items() if state.get(rel) != digest]
     print(
@@ -244,15 +259,21 @@ def main():
         print(f"Dry run: {len(pending)} to upload, {len(files) - len(pending)} unchanged, "
               f"{len(gone)} to delete. Nothing was sent and no account was contacted.")
         return
-    if not pending and not gone:
-        print("Everything already up to date; nothing to send.")
-        return
-
     ftp = connect()
     if ftp is None:
         return
     try:
         root = remote_root(ftp)
+        # Unchanged files only mean "nothing to send" in the folder they were
+        # written to; a new FTP_REMOTE_DIR still has to be filled.
+        if not pending and not gone and state_root == root:
+            print("Everything already up to date; nothing to send.")
+            return
+        if state_root and state_root != root:
+            print(f"The last upload went to {state_root}; this run writes to {root} "
+                  "instead, so the old copy is removed and everything is re-sent.")
+            print(f"  removed {purge(ftp, state_root, state)} old files from {state_root}")
+            state = {}
         ensure_remote_dir(ftp, root)
         uploaded, skipped, deleted, failed, new_state, elapsed = upload(
             ftp, root, files, state)
