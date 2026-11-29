@@ -14,9 +14,9 @@ import re
 import shutil
 
 try:
-    from PIL import Image
+    from PIL import Image, ImageOps
 except ImportError:  # publishing still works without the image step
-    Image = None
+    Image = ImageOps = None
 
 SRC = os.environ.get("SITE_SRC", "files/foss-clone")
 OUT = os.environ.get("OUT_DIR", "").strip() or ".deploy"
@@ -117,6 +117,78 @@ def rewrite_refs(text, mapping):
     for old, new in mapping.items():
         text = text.replace(old, new)
     return text
+
+
+# The pet lists show one photo per card in a 4:5 frame about 330px wide, so the
+# full photo is several times more pixels than the card can use. A card-sized
+# copy keeps a page of 25 pets from downloading megabytes of photo.
+PET_DIR = os.path.join(OUT, "assets", "img", "pets")
+CARD_WIDTH = 640
+CARD_HEIGHT = CARD_WIDTH * 5 // 4
+CARD_QUALITY = 76
+CARD_IMG = re.compile(r"<img\b[^>]*>")
+
+
+def make_card_images():
+    """Write card-sized copies of each pet's cover photo; return cover -> (webp, jpg)."""
+    mapping = {}
+    if Image is None or not os.path.isdir(PET_DIR):
+        return mapping
+    for name in sorted(os.listdir(PET_DIR)):
+        stem, ext = os.path.splitext(name)
+        if not stem.endswith("-0") or ext.lower() not in (".jpg", ".jpeg", ".png"):
+            continue
+        source = os.path.join(PET_DIR, name)
+        try:
+            with Image.open(source) as im:
+                card = ImageOps.fit(im.convert("RGB"), (CARD_WIDTH, CARD_HEIGHT), Image.LANCZOS)
+                card.save(
+                    os.path.join(PET_DIR, stem + "-card.webp"), "WEBP", quality=72, method=6
+                )
+                card.save(
+                    os.path.join(PET_DIR, stem + "-card.jpg"),
+                    "JPEG",
+                    quality=CARD_QUALITY,
+                    optimize=True,
+                    progressive=True,
+                )
+        except Exception as exc:  # a broken photo must not stop the publish
+            print(f"Skipped card for {source}: {exc}")
+            continue
+        mapping["/assets/img/pets/" + name] = (
+            "/assets/img/pets/" + stem + "-card.webp",
+            "/assets/img/pets/" + stem + "-card.jpg",
+        )
+    return mapping
+
+
+def use_card_images(text, mapping):
+    """Send the card photos to their small copy and tell the browser the size."""
+    if not mapping:
+        return text
+
+    def swap(match):
+        tag = match.group(0)
+        if "object-cover transition" not in tag:
+            return tag
+        for cover, (webp, jpg) in mapping.items():
+            if cover in tag:
+                # Whatever sits in front of the path (a prefix on GitHub Pages)
+                # applies to the small copy as well.
+                prefix = tag.split(cover)[0].rsplit('src="', 1)[-1]
+                img = tag.replace(cover, jpg, 1).replace(
+                    "/>", f' width="{CARD_WIDTH}" height="{CARD_HEIGHT}" decoding="async"/>', 1
+                )
+                # The wrapper takes the place of the image in the card's frame,
+                # so the image's h-full/w-full still resolves to the frame.
+                return (
+                    '<picture style="display:block;width:100%;height:100%">'
+                    f'<source type="image/webp" srcset="{prefix}{webp}"/>'
+                    f'{img}</picture>'
+                )
+        return tag
+
+    return CARD_IMG.sub(swap, text)
 
 
 def site_host():
@@ -246,11 +318,12 @@ def main():
             pages.append(os.path.relpath(os.path.join(root, "index.html"), OUT))
 
     mapping = optimise_images() if Image else {}
-    if mapping:
+    cards = make_card_images()
+    if mapping or cards:
         for page in pages:
             path = os.path.join(OUT, page)
             text = open(path, encoding="utf-8").read()
-            new = rewrite_refs(text, mapping)
+            new = use_card_images(rewrite_refs(text, mapping), cards)
             if new != text:
                 open(path, "w", encoding="utf-8").write(new)
         for root, _dirs, files in os.walk(OUT):
