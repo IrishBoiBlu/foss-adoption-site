@@ -481,7 +481,15 @@ def main():
                    + by_species.get("other-pets", []))
         updated_page = page
         updated_page = set_pet_count_attr(updated_page, "all-pets", len(pets))
-        updated_page, ok = replace_grid(updated_page, 'data-testid="all-pets"', grid_html(ordered, "pets"))
+        # The cards go inside the page's own column grid. Replacing the wrapper
+        # around data-testid="all-pets" instead left every card in one column,
+        # stacked at full width.
+        updated_page, ok = replace_grid(
+            updated_page,
+            'data-testid="all-pets"',
+            '<div class="grid gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">'
+            f'{grid_html(ordered, "pets")}</div>',
+        )
         if not ok:
             print("  !! grid not found on /adopt/all")
         for key, count in by_filter.items():
