@@ -9,8 +9,8 @@ No passwords live in this file. Everything comes from the environment:
 
 Optional:
     FTP_PORT=21
-    FTP_REMOTE_DIR=foss              folder the subdomain serves from (relative to
-                                     the login folder, which is already public_html)
+    FTP_REMOTE_DIR=.                 folder the subdomain serves from, relative to
+                                     the login folder ("" or "." = that folder)
     FTP_TLS=1                       1 = FTPS, 0 = plain FTP
     FTP_SOURCE=.deploy-hostinger
     FTP_STATE_FILE=.ftp-state.json   what was uploaded last time
@@ -32,7 +32,7 @@ import time
 
 SOURCE = os.environ.get("FTP_SOURCE", ".deploy-hostinger")
 STATE_FILE = os.environ.get("FTP_STATE_FILE", ".ftp-state.json")
-REMOTE_DIR = (os.environ.get("FTP_REMOTE_DIR") or "foss").strip().strip("/")
+REMOTE_DIR = (os.environ.get("FTP_REMOTE_DIR") or ".").strip().strip("/") or "."
 TLS = (os.environ.get("FTP_TLS", "1").strip().lower() not in ("0", "false", "no"))
 
 # GitHub Pages leftovers and webserver noise.
