@@ -94,6 +94,12 @@ p "manual provider" -X PUT -H "$O" -H 'content-type: application/json' -d '{"ema
 p "email test (manual)" -X POST -H "$O" "${J[@]}" "$B/email/test"
 echo -n "manual password hidden: "; curl -s "${J[@]}" "$B/settings" | grep -c 'manual-secret-pass'
 echo -n "manual password saved: "; curl -s "${J[@]}" "$B/settings" | grep -o '"email.smtp_pass__set":[a-z]*'
+p "manual ssl on 587" -X PUT -H "$O" -H 'content-type: application/json' -d '{"email.provider":"manual","email.smtp_security":"ssl","email.smtp_port":"587","email.smtp_host":"smtp.example.com","email.smtp_user":"hello@foss.bluhuskyinc.com","email.smtp_pass":"manual-secret-pass","email.from_address":"hello@foss.bluhuskyinc.com"}' "${J[@]}" "$B/settings"
+echo -n "ssl port fixed to: "; curl -s "${J[@]}" "$B/settings" | grep -o '"email.smtp_port":"[0-9]*"'
+p "manual starttls on 465" -X PUT -H "$O" -H 'content-type: application/json' -d '{"email.provider":"manual","email.smtp_security":"starttls","email.smtp_port":"465","email.smtp_host":"smtp.example.com","email.smtp_user":"hello@foss.bluhuskyinc.com","email.smtp_pass":"manual-secret-pass","email.from_address":"hello@foss.bluhuskyinc.com"}' "${J[@]}" "$B/settings"
+echo -n "starttls port fixed to: "; curl -s "${J[@]}" "$B/settings" | grep -o '"email.smtp_port":"[0-9]*"'
+p "manual ssl on 2525" -X PUT -H "$O" -H 'content-type: application/json' -d '{"email.provider":"manual","email.smtp_security":"ssl","email.smtp_port":"2525","email.smtp_host":"smtp.example.com","email.smtp_user":"hello@foss.bluhuskyinc.com","email.smtp_pass":"manual-secret-pass","email.from_address":"hello@foss.bluhuskyinc.com"}' "${J[@]}" "$B/settings"
+echo -n "custom port kept: "; curl -s "${J[@]}" "$B/settings" | grep -o '"email.smtp_port":"[0-9]*"'
 p "google settings" -X PUT -H "$O" -H 'content-type: application/json' -d '{"google.client_id":"abc.apps.googleusercontent.com","google.client_secret":"GOCSPX-test"}' "${J[@]}" "$B/settings"
 echo -n "google secret hidden: "; curl -s "${J[@]}" "$B/settings" | grep -c 'GOCSPX-test'
 printf "%-26s " "google start"; curl -s -m 10 -o /dev/null -D - "${J[@]}" "$B/auth/google/start" | tr -d '\r' | grep -iE '^(HTTP/|location:)' | tr '\n' ' '; echo
@@ -105,3 +111,7 @@ echo "--- first bytes of one store ---"
 head -c 40 "$SITE/staff/data/invites.php"; echo
 echo "--- php diagnostics ---"
 grep -iE "error|warning|fatal|deprecated|notice" "$SITE/server.log" | grep -v "No syntax" | head -10
+if grep -aqi "fatal error" "$SITE/out"; then
+  echo "FAIL: a fatal error was returned by the app"
+  exit 1
+fi

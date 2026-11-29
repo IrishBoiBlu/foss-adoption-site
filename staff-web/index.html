@@ -741,6 +741,7 @@ async function loadSettings() {
     }
   }
   applyEmailProvider();
+  fixSmtpPort();
   $('#email-key-hint').textContent = data.settings['email.api_key__set'] ? 'A secret is saved. Leave blank to keep it.' : 'Nothing saved yet.';
   $('#google-key-hint').textContent = data.settings['google.client_secret__set'] ? 'A client secret is saved. Leave blank to keep it.' : 'Nothing saved yet.';
   if (state.me && state.me.googleRedirect) $('#google-redirect').value = state.me.googleRedirect;
@@ -804,8 +805,38 @@ function applyEmailProvider() {
 
 document.getElementById('email.provider').addEventListener('change', applyEmailProvider);
 
+// The security choice decides which port can work, so the port follows it. A
+// pair like SSL/TLS on 587 or STARTTLS on 465 only fails, so it is corrected
+// before anything is saved.
+const SMTP_PORTS = { starttls: '587', ssl: '465', none: '25' };
+const SMTP_IMPOSSIBLE = { starttls: ['465'], ssl: ['587', '25'], none: ['465'] };
+
+function smtpSecurity() {
+  const select = document.getElementById('email.smtp_security');
+  const value = select ? select.value : 'starttls';
+  return SMTP_PORTS[value] ? value : 'starttls';
+}
+
+function fixSmtpPort() {
+  const port = document.getElementById('email.smtp_port');
+  if (!port) return;
+  const security = smtpSecurity();
+  const value = String(port.value).trim();
+  if (value === '' || !/^\d+$/.test(value) || SMTP_IMPOSSIBLE[security].includes(String(Number(value)))) {
+    port.value = SMTP_PORTS[security];
+  }
+}
+
+const smtpSecuritySelect = document.getElementById('email.smtp_security');
+if (smtpSecuritySelect) {
+  smtpSecuritySelect.addEventListener('change', () => {
+    const port = document.getElementById('email.smtp_port');
+    if (port) port.value = SMTP_PORTS[smtpSecurity()];
+  });
+}
+
 $('#site-form').addEventListener('submit', (e) => { e.preventDefault(); save('#site-form', 'site'); });
-$('#email-form').addEventListener('submit', (e) => { e.preventDefault(); save('#email-form', 'email'); });
+$('#email-form').addEventListener('submit', (e) => { e.preventDefault(); fixSmtpPort(); save('#email-form', 'email'); });
 $('#google-form').addEventListener('submit', (e) => {
   e.preventDefault();
   save('#google-form', 'google');

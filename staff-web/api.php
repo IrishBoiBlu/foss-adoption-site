@@ -491,6 +491,32 @@ function drop_session(): void
 
 /* -------------------------------------------------------------- email codes */
 
+// STARTTLS, SSL/TLS and plain each have their own usual port, and a port from
+// the wrong pair never works; keep the two settings in step wherever they are
+// read or saved.
+function smtp_usual_port(string $security): int
+{
+    return ['ssl' => 465, 'none' => 25][$security] ?? 587;
+}
+
+function smtp_port_for(string $security, $port): int
+{
+    if (!in_array($security, ['starttls', 'ssl', 'none'], true)) {
+        $security = 'starttls';
+    }
+    $port = trim((string) $port);
+    if ($port === '' || preg_match('/^\d+$/', $port) !== 1) {
+        return smtp_usual_port($security);
+    }
+    // Ports that cannot carry the chosen security: SSL/TLS needs an encrypted
+    // port from the start (465), STARTTLS needs one that offers the upgrade.
+    $impossible = ['starttls' => [465], 'ssl' => [587, 25], 'none' => [465]][$security];
+    if (in_array((int) $port, $impossible, true)) {
+        return smtp_usual_port($security);
+    }
+    return (int) $port;
+}
+
 function manual_ready(array $settings): bool
 {
     return trim((string) ($settings['email.smtp_host'] ?? '')) !== ''
@@ -663,10 +689,7 @@ function send_mail(array $settings, string $to, string $subject, string $text): 
         if (!in_array($security, ['starttls', 'ssl', 'none'], true)) {
             $security = 'starttls';
         }
-        $port = (int) ($settings['email.smtp_port'] ?? '');
-        if ($port <= 0) {
-            $port = $security === 'ssl' ? 465 : 587;
-        }
+        $port = smtp_port_for($security, $settings['email.smtp_port'] ?? '');
         $sent = smtp_send([
             'host' => $settings['email.smtp_host'],
             'port' => $port,
@@ -1418,6 +1441,19 @@ if ($route === '/settings' && $method === 'PUT') {
         }
         $current[$key] = $value;
         $changed[] = $key;
+    }
+    // A security choice and a port from the other pair would only ever fail, so
+    // move the port onto the one that matches what was chosen.
+    if (
+        in_array('email.smtp_port', $changed, true)
+        || in_array('email.smtp_security', $changed, true)
+    ) {
+        $security = (string) ($current['email.smtp_security'] ?? 'starttls');
+        $fixed = (string) smtp_port_for($security, $current['email.smtp_port'] ?? '');
+        if ($fixed !== (string) ($current['email.smtp_port'] ?? '')) {
+            $current['email.smtp_port'] = $fixed;
+            $changed[] = 'email.smtp_port';
+        }
     }
     if (
         in_array('email.api_key', $changed, true)
